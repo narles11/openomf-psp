@@ -311,7 +311,6 @@ static void sdl_hook(void *userdata, Uint8 *stream, const int len) {
 #endif
 }
 
-
 static void play_music(void *userdata, const music_source *src) {
     assert(userdata);
     sdl_audio_context *const ctx = userdata;

@@ -65,13 +65,13 @@ typedef struct psp_context {
     unsigned stats_path_draws[SOFT_DRAW_PATH_COUNT];
     unsigned stats_path_pixels[SOFT_DRAW_PATH_COUNT];
     unsigned stats_path_us[SOFT_DRAW_PATH_COUNT];
-    unsigned stats_fx_rows; ///< Rows with effects when the frame was converted
+    unsigned stats_fx_rows;  ///< Rows with effects when the frame was converted
     unsigned stats_game_us;  ///< Outside the renderer: game ticks, input, sound
     unsigned stats_frame_us; ///< From one shown frame to the next
     unsigned stats_frame_max_us;
-    unsigned stats_late;       ///< Frames that missed a screen refresh
-    unsigned last_frame_end;   ///< When the previous render_finish returned
-    unsigned frame_start;      ///< When render_prepare was called
+    unsigned stats_late;     ///< Frames that missed a screen refresh
+    unsigned last_frame_end; ///< When the previous render_finish returned
+    unsigned frame_start;    ///< When render_prepare was called
     unsigned stats_last_vcount;
     int draw_index;       ///< The VRAM buffer the GE draws the next frame into
     unsigned flip_vcount; ///< Screen refresh count when the last frame was queued for display
