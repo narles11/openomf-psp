@@ -10,6 +10,23 @@
 #define INDEX_MAX 1023
 #define REMAP_MAX 255
 
+// The index plane holds vga_pixel values. With the standard 256-colour palette no draw call can produce a
+// larger index, because indexes only grow up to palette_limit, and callers pass at most 255.
+#define INDEX_STORE_MAX ((sizeof(vga_pixel) == 1) ? 255 : INDEX_MAX)
+
+// Layout of the packed fx word.
+#define FX_REMAP_MASK 0x000000FFu
+#define FX_TRANSL_SHIFT 8
+#define FX_TRANSL_MASK 0x0007FF00u
+#define FX_ADD_SHIFT 19
+#define FX_ADD_MASK 0x00F80000u
+// The add channel holds index * 60 clamped to 1023, so it only needs the index, up to 18 (18 * 60 > 1023).
+#define FX_ADD_CODE_MAX 18
+
+static inline int add_value(int code) {
+    return (code >= FX_ADD_CODE_MAX) ? INDEX_MAX : code * 60;
+}
+
 static inline int clamp_int(int value, int low, int high) {
     if(value < low) {
         return low;
@@ -129,37 +146,41 @@ static inline texel_out handle(int index, int remap_offset, int remap_rounds, un
         return out;
     }
     if(options & SPRITE_INDEX_ADD) {
-        out.add = clamp_int(index * 60, 0, INDEX_MAX);
+        out.add = clamp_int(index, 0, FX_ADD_CODE_MAX); // Stored as a code, see add_value()
         return out;
     }
-    out.index = clamp_int(index, 0, INDEX_MAX);
+    out.index = clamp_int(index, 0, INDEX_STORE_MAX);
     return out;
 }
 
-static inline void write_pixel(soft_compositor *c, int offset, blend_mode mode, const texel_out *v) {
+static inline void write_pixel(soft_compositor *c, int y, int offset, blend_mode mode, const texel_out *v) {
+    uint32_t fx = c->fx[offset];
     switch(mode) {
         case BLEND_SET:
-            c->index[offset] = (uint16_t)v->index;
-            c->remap[offset] = (uint8_t)v->remap;
-            c->transl[offset] = (uint16_t)v->transl;
-            c->add[offset] = (uint16_t)v->add;
+            c->index[offset] = (vga_pixel)v->index;
+            fx = 0;
             break;
         case BLEND_ADD:
-            c->add[offset] = (uint16_t)v->add;
+            fx = (fx & ~FX_ADD_MASK) | ((uint32_t)v->add << FX_ADD_SHIFT);
             break;
         case BLEND_REMAP:
-            c->remap[offset] = (uint8_t)v->remap;
+            fx = (fx & ~FX_REMAP_MASK) | (uint32_t)v->remap;
             break;
         case BLEND_SHADOW:
-            if(v->remap > c->remap[offset]) {
-                c->remap[offset] = (uint8_t)v->remap;
+            if((uint32_t)v->remap > (fx & FX_REMAP_MASK)) {
+                fx = (fx & ~FX_REMAP_MASK) | (uint32_t)v->remap;
             }
             break;
         case BLEND_TRANSLUCENT:
-            c->remap[offset] = (uint8_t)v->remap;
-            c->transl[offset] = (uint16_t)v->transl;
-            c->add[offset] = (uint16_t)v->add;
+            // Writes the remap, transl and add channels; remap and add become zero.
+            fx = (uint32_t)v->transl << FX_TRANSL_SHIFT;
             break;
+    }
+    if(fx != 0) {
+        c->fx[offset] = fx;
+        c->row_fx[y] = true;
+    } else if(c->row_fx[y]) {
+        c->fx[offset] = 0;
     }
 }
 
@@ -204,6 +225,52 @@ void soft_compositor_draw(soft_compositor *c, const surface *src, const irect *d
         sx_map[x] = flip_h ? src_w - 1 - sx : sx;
     }
 
+    // Fast path for the most common case: an opaque sprite with no effects.
+    if(mode == BLEND_SET && !decimate && palette_offset == 0 && !(options & (SPRITE_REMAP | SPRITE_SHADOW))) {
+        // With no palette offset, clamp(index, 0, palette_limit) leaves the index as it is.
+        const int transparent = src->transparent;
+        const bool linear = !flip_h && dst->w == src_w;
+        for(int y = y0; y < y1; y++) {
+            int sy = (dst->h == src_h) ? (y - dst->y) : ((2 * (y - dst->y) + 1) * src_h) / (2 * dst->h);
+            if(flip_v) {
+                sy = src_h - 1 - sy;
+            }
+            const vga_pixel *src_row = src->data + sy * src_w;
+            vga_pixel *dst_index = c->index + y * NATIVE_W;
+            uint32_t *dst_fx = c->fx + y * NATIVE_W;
+            const bool clear_fx = c->row_fx[y];
+            int written = 0;
+            if(linear) {
+                const vga_pixel *s = src_row + (x0 - dst->x);
+                for(int x = x0; x < x1; x++, s++) {
+                    if(*s != transparent) {
+                        dst_index[x] = *s;
+                        if(clear_fx) {
+                            dst_fx[x] = 0;
+                        }
+                        written++;
+                    }
+                }
+            } else {
+                for(int x = x0; x < x1; x++) {
+                    const vga_pixel v = src_row[sx_map[x]];
+                    if(v != transparent) {
+                        dst_index[x] = v;
+                        if(clear_fx) {
+                            dst_fx[x] = 0;
+                        }
+                        written++;
+                    }
+                }
+            }
+            // A row drawn over completely (like the background) has no effects left in it.
+            if(written == NATIVE_W) {
+                c->row_fx[y] = false;
+            }
+        }
+        return;
+    }
+
     for(int y = y0; y < y1; y++) {
         int sy = (dst->h == src_h) ? (y - dst->y) : ((2 * (y - dst->y) + 1) * src_h) / (2 * dst->h);
         if(flip_v) {
@@ -243,16 +310,9 @@ void soft_compositor_draw(soft_compositor *c, const surface *src, const irect *d
                 }
                 out = handle(index, remap_offset, remap_rounds, options);
             }
-            write_pixel(c, row_offset + x, mode, &out);
+            write_pixel(c, y, row_offset + x, mode, &out);
         }
     }
-}
-
-static inline uint32_t palette_color(const soft_compositor *c, int index) {
-    if(index < 0 || index >= VGA_PALETTE_SIZE) {
-        return 0;
-    }
-    return c->colors[index];
 }
 
 static inline int palette_brightness(const soft_compositor *c, int index) {
@@ -262,44 +322,90 @@ static inline int palette_brightness(const soft_compositor *c, int index) {
     return c->brightness[index];
 }
 
-// Mirrors main() in shaders/rgba.frag.
+/**
+ * Final palette index of a pixel, as main() in shaders/rgba.frag works it out.
+ * Indexes outside the palette are returned as they are; they show as black.
+ */
+static inline int resolve_pixel(const soft_compositor *c, int idx, uint32_t fx, bool credits) {
+    const int remap_enc = c->remap_decode[fx & FX_REMAP_MASK];
+    int translucent = (int)((fx & FX_TRANSL_MASK) >> FX_TRANSL_SHIFT);
+    const int idx_add = add_value((int)((fx & FX_ADD_MASK) >> FX_ADD_SHIFT));
+
+    if(credits) {
+        return idx + idx_add;
+    }
+
+    const int remap_row = remap_enc % 19;
+    const int remap_rounds = remap_enc / 19;
+    idx += idx_add;
+    if(translucent > 0) {
+        translucent -= 1;
+        if(translucent < 0x80) {
+            // Brightness only applies within a brightness ramp (indexes < 0x80 in arenas)
+            idx = translucent + (palette_brightness(c, idx) >> 5);
+        } else {
+            idx = translucent;
+        }
+    }
+    for(int i = 0; i < remap_rounds; i++) {
+        idx = remap_lookup(c, remap_row, idx);
+    }
+    return idx;
+}
+
+static inline uint32_t palette_color(const soft_compositor *c, int index) {
+    if(index < 0 || index >= VGA_PALETTE_SIZE) {
+        return 0;
+    }
+    return c->colors[index];
+}
+
+bool soft_compositor_resolve_indexed(const soft_compositor *c, uint8_t *out, int stride, unsigned framebuffer_options) {
+    const bool credits = (framebuffer_options & FBUFOPT_CREDITS) != 0;
+    const int limit = (VGA_PALETTE_SIZE < 256) ? VGA_PALETTE_SIZE : 256;
+    for(int y = 0; y < NATIVE_H; y++) {
+        const vga_pixel *src = c->index + y * NATIVE_W;
+        uint8_t *dst = out + y * stride;
+        if(!c->row_fx[y]) {
+            if(sizeof(vga_pixel) == 1) {
+                memcpy(dst, src, NATIVE_W);
+            } else {
+                for(int x = 0; x < NATIVE_W; x++) {
+                    if(src[x] >= limit) {
+                        return false;
+                    }
+                    dst[x] = (uint8_t)src[x];
+                }
+            }
+            continue;
+        }
+        const uint32_t *fx = c->fx + y * NATIVE_W;
+        for(int x = 0; x < NATIVE_W; x++) {
+            const int idx = (fx[x] == 0) ? src[x] : resolve_pixel(c, src[x], fx[x], credits);
+            if(idx < 0 || idx >= limit) {
+                return false;
+            }
+            dst[x] = (uint8_t)idx;
+        }
+    }
+    return true;
+}
+
 void soft_compositor_resolve(const soft_compositor *c, uint32_t *out, int stride, unsigned framebuffer_options) {
     const bool credits = (framebuffer_options & FBUFOPT_CREDITS) != 0;
     for(int y = 0; y < NATIVE_H; y++) {
-        uint32_t *out_row = out + y * stride;
-        const int row_offset = y * NATIVE_W;
+        const vga_pixel *src = c->index + y * NATIVE_W;
+        uint32_t *dst = out + y * stride;
+        if(!c->row_fx[y]) {
+            for(int x = 0; x < NATIVE_W; x++) {
+                dst[x] = palette_color(c, src[x]);
+            }
+            continue;
+        }
+        const uint32_t *fx = c->fx + y * NATIVE_W;
         for(int x = 0; x < NATIVE_W; x++) {
-            const int o = row_offset + x;
-            int idx = c->index[o];
-            const int remap_enc = c->remap_decode[c->remap[o]];
-            int translucent = c->transl[o];
-            const int idx_add = c->add[o];
-
-            if(remap_enc == 0 && translucent == 0 && idx_add == 0) {
-                out_row[x] = palette_color(c, idx);
-                continue;
-            }
-            if(credits) {
-                out_row[x] = palette_color(c, idx + idx_add);
-                continue;
-            }
-
-            const int remap_row = remap_enc % 19;
-            const int remap_rounds = remap_enc / 19;
-            idx += idx_add;
-            if(translucent > 0) {
-                translucent -= 1;
-                if(translucent < 0x80) {
-                    // Brightness only applies within a brightness ramp (indexes < 0x80 in arenas)
-                    idx = translucent + (palette_brightness(c, idx) >> 5);
-                } else {
-                    idx = translucent;
-                }
-            }
-            for(int i = 0; i < remap_rounds; i++) {
-                idx = remap_lookup(c, remap_row, idx);
-            }
-            out_row[x] = palette_color(c, idx);
+            const int idx = (fx[x] == 0) ? src[x] : resolve_pixel(c, src[x], fx[x], credits);
+            dst[x] = palette_color(c, idx);
         }
     }
 }
@@ -315,7 +421,7 @@ void soft_compositor_read_area(const soft_compositor *c, const irect *area, surf
     const int top = NATIVE_H - y1;
     surface_create(dst, w, h);
     for(int y = 0; y < h; y++) {
-        const uint16_t *src_row = c->index + (top + y) * NATIVE_W + x0;
+        const vga_pixel *src_row = c->index + (top + y) * NATIVE_W + x0;
         vga_pixel *dst_row = dst->data + y * w;
         for(int x = 0; x < w; x++) {
             dst_row[x] = (vga_pixel)src_row[x];

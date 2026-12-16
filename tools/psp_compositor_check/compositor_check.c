@@ -18,6 +18,7 @@
 
 static unsigned rng = 12345;
 static int allow_scaling = 0;
+static int indexed_frames = 0;
 static unsigned rnd(void) {
     rng = rng * 1103515245u + 12345u;
     return (rng >> 8) & 0xFFFFFF;
@@ -170,6 +171,18 @@ static int run_scene(renderer *gl, int scene, int kinds_mask, unsigned fbopts, i
     gl->capture_screen(gl->ctx, shot_cb);
     gl->render_finish(gl->ctx);
     soft_compositor_resolve(&comp, soft_out, NATIVE_W, fbopts);
+    // The indexed output, looked up through the palette, must give the same colours.
+    static uint8_t soft_idx[NATIVE_W * NATIVE_H];
+    if(soft_compositor_resolve_indexed(&comp, soft_idx, NATIVE_W, fbopts)) {
+        indexed_frames++;
+        for(int i = 0; i < NATIVE_W * NATIVE_H; i++) {
+            if(comp.colors[soft_idx[i]] != soft_out[i]) {
+                printf("scene %d: indexed output differs at %d,%d\n", scene, i % NATIVE_W, i / NATIVE_W);
+                (*bad_px)++;
+                break;
+            }
+        }
+    }
     if(!gl_shot_ready) {
         fprintf(stderr, "no screenshot\n");
         exit(2);
@@ -194,9 +207,9 @@ static int run_scene(renderer *gl, int scene, int kinds_mask, unsigned fbopts, i
     if(bad && getenv("DUMP")) {
         int o = first_y * NATIVE_W + first_x;
         const unsigned char *g = gl_shot + o * 3;
-        printf("scene %d: %ld mismatching pixels, first at %d,%d gl=%02x%02x%02x soft=%06x ch=%d/%d/%d/%d\n", scene,
-               bad, first_x, first_y, g[0], g[1], g[2], soft_out[o] & 0xFFFFFF, comp.index[o], comp.remap[o],
-               comp.transl[o], comp.add[o]);
+        printf("scene %d: %ld mismatching pixels, first at %d,%d gl=%02x%02x%02x soft=%06x index=%d fx=%06x\n", scene,
+               bad, first_x, first_y, g[0], g[1], g[2], soft_out[o] & 0xFFFFFF, (int)comp.index[o],
+               (unsigned)comp.fx[o]);
         {
             for(int i = 0; i <= n; i++) {
                 item *it = &items[i];
@@ -308,6 +321,8 @@ int main(int argc, char **argv) {
     if(abad * 100 >= atotal) {
         fails++;
     }
+    printf("Indexed (256-colour) output used for %d of %d scenes, and matched the colour output.\n", indexed_frames,
+           scene);
     gl.close_context(gl.ctx);
     gl.destroy(&gl);
     printf(fails ? "FAIL\n" : "PASS\n");

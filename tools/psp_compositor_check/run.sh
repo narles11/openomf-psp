@@ -5,19 +5,26 @@
 # Without a display, it starts Xvfb (Mesa's software OpenGL works there).
 #
 # Usage: sh tools/psp_compositor_check/run.sh [build-dir]
+# Set EXTENDED_PALETTE=OFF to check the 256-colour build that the PSP uses.
 set -eu
 
 SRC_DIR=$(cd "$(dirname "$0")/../.." && pwd)
 BUILD_DIR=${1:-"$SRC_DIR/build/compositor-check"}
+EXTENDED_PALETTE=${EXTENDED_PALETTE:-ON}
+PALETTE_DEFINE=""
+if [ "$EXTENDED_PALETTE" = "ON" ]; then
+    PALETTE_DEFINE="-DUSE_EXTENDED_PALETTE"
+fi
 
 cmake -S "$SRC_DIR" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DUSE_MINIUPNPC=OFF -DUSE_NATPMP=OFF -DUSE_CONFUSE=OFF -DUSE_ZIP=OFF \
-    -DENABLE_MODMANAGER=OFF -DBUILD_LANGUAGES=OFF -DOMF_VIDEO_RENDERERS=opengl3
+    -DENABLE_MODMANAGER=OFF -DBUILD_LANGUAGES=OFF -DOMF_VIDEO_RENDERERS=opengl3 \
+    -DUSE_EXTENDED_PALETTE="$EXTENDED_PALETTE"
 cmake --build "$BUILD_DIR" --target openomf_core
 
 OBJECTS=$(find "$BUILD_DIR/CMakeFiles/openomf_core.dir" -name '*.o')
 # shellcheck disable=SC2086
-cc -O2 -std=gnu11 -DUSE_EXTENDED_PALETTE -I"$SRC_DIR/src" -I"$BUILD_DIR/src" \
+cc -O2 -std=gnu11 $PALETTE_DEFINE -I"$SRC_DIR/src" -I"$BUILD_DIR/src" \
     $(pkg-config --cflags sdl2) \
     "$SRC_DIR/tools/psp_compositor_check/compositor_check.c" \
     "$SRC_DIR/src/video/renderers/psp/soft_compositor.c" \

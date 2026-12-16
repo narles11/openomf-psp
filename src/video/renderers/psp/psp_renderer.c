@@ -63,7 +63,11 @@ typedef struct psp_context {
 
 // The GE reads these by address: keep them out of the heap and aligned.
 static unsigned int __attribute__((aligned(16))) display_list[DISPLAY_LIST_SIZE / sizeof(unsigned int)];
-static uint32_t __attribute__((aligned(64))) frame_texture[TEX_STRIDE * TEX_H];
+// Normally each frame goes to the GE as palette indexes (one byte per pixel) plus a 256-colour palette, and
+// the GE looks up the colours. Frames that use colours beyond the first 256 go as full colours instead.
+static uint8_t __attribute__((aligned(64))) frame_indexes[TEX_STRIDE * TEX_H];
+static uint32_t __attribute__((aligned(64))) frame_colors[TEX_STRIDE * TEX_H];
+static uint32_t __attribute__((aligned(64))) frame_palette[256];
 
 static renderer_availability get_availability(void) {
     return RENDERER_HEALTHY;
@@ -85,7 +89,8 @@ static bool setup_context(void *userdata, const video_mode *mode) {
     ctx->target_move_y = 0;
     ctx->screenshot_cb = NULL;
     soft_compositor_init(&ctx->compositor);
-    memset(frame_texture, 0, sizeof(frame_texture));
+    memset(frame_indexes, 0, sizeof(frame_indexes));
+    memset(frame_colors, 0, sizeof(frame_colors));
 
     // VRAM layout (offsets from the start of VRAM): draw buffer, display buffer.
     void *draw_buffer = (void *)0;
@@ -189,18 +194,17 @@ static irect get_output_rect(const psp_context *ctx) {
 
 static void take_screenshot(psp_context *ctx) {
     const irect r = irect_create(0, 0, NATIVE_W, NATIVE_H);
+    uint32_t *colors = omf_malloc(NATIVE_W * NATIVE_H * sizeof(uint32_t));
     unsigned char *buffer = omf_malloc(NATIVE_W * NATIVE_H * 3);
-    for(int y = 0; y < NATIVE_H; y++) {
-        for(int x = 0; x < NATIVE_W; x++) {
-            const uint32_t c = frame_texture[y * TEX_STRIDE + x];
-            unsigned char *p = buffer + (y * NATIVE_W + x) * 3;
-            p[0] = c & 0xFF;
-            p[1] = (c >> 8) & 0xFF;
-            p[2] = (c >> 16) & 0xFF;
-        }
+    soft_compositor_resolve(&ctx->compositor, colors, NATIVE_W, ctx->framebuffer_options);
+    for(int i = 0; i < NATIVE_W * NATIVE_H; i++) {
+        buffer[i * 3 + 0] = colors[i] & 0xFF;
+        buffer[i * 3 + 1] = (colors[i] >> 8) & 0xFF;
+        buffer[i * 3 + 2] = (colors[i] >> 16) & 0xFF;
     }
     ctx->screenshot_cb(&r, buffer, false);
     omf_free(buffer);
+    omf_free(colors);
 }
 
 static void log_stats(psp_context *ctx) {
@@ -223,14 +227,22 @@ static void render_finish(void *userdata) {
     flush_palette(ctx);
     flush_remaps(ctx);
 
-    // The previous frame's GE work finished in sceGuSync below, so the texture is free to overwrite.
-    soft_compositor_resolve(&ctx->compositor, frame_texture, TEX_STRIDE, ctx->framebuffer_options);
+    // The previous frame's GE work finished in sceGuSync below, so the buffers are free to overwrite.
+    // The GE reads main memory directly, not through the CPU cache, so each buffer is written out after.
+    const bool indexed =
+        soft_compositor_resolve_indexed(&ctx->compositor, frame_indexes, TEX_STRIDE, ctx->framebuffer_options);
+    if(indexed) {
+        memcpy(frame_palette, ctx->compositor.colors, sizeof(frame_palette));
+        sceKernelDcacheWritebackRange(frame_indexes, TEX_STRIDE * NATIVE_H);
+        sceKernelDcacheWritebackRange(frame_palette, sizeof(frame_palette));
+    } else {
+        soft_compositor_resolve(&ctx->compositor, frame_colors, TEX_STRIDE, ctx->framebuffer_options);
+        sceKernelDcacheWritebackRange(frame_colors, TEX_STRIDE * NATIVE_H * sizeof(uint32_t));
+    }
     if(ctx->screenshot_cb) {
         take_screenshot(ctx);
         ctx->screenshot_cb = NULL;
     }
-    // The GE reads main memory directly, not through the CPU cache: write the texture out first.
-    sceKernelDcacheWritebackRange(frame_texture, TEX_STRIDE * NATIVE_H * sizeof(uint32_t));
     const unsigned t1 = sceKernelGetSystemTimeLow();
 
     const irect out = get_output_rect(ctx);
@@ -239,8 +251,15 @@ static void render_finish(void *userdata) {
     sceGuStart(GU_DIRECT, display_list);
     sceGuClearColor(0xFF000000);
     sceGuClear(GU_COLOR_BUFFER_BIT);
-    sceGuTexMode(GU_PSM_8888, 0, 0, 0);
-    sceGuTexImage(0, TEX_W, TEX_H, TEX_STRIDE, frame_texture);
+    if(indexed) {
+        sceGuClutMode(GU_PSM_8888, 0, 0xFF, 0);
+        sceGuClutLoad(256 / 8, frame_palette);
+        sceGuTexMode(GU_PSM_T8, 0, 0, 0);
+        sceGuTexImage(0, TEX_W, TEX_H, TEX_STRIDE, frame_indexes);
+    } else {
+        sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+        sceGuTexImage(0, TEX_W, TEX_H, TEX_STRIDE, frame_colors);
+    }
     sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
     sceGuTexFilter(filter, filter);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);

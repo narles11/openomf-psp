@@ -5,7 +5,11 @@ The current PSP target uses SDL2 audio and the PSP video renderer
 
 The PSP renderer composites sprites on the CPU (`soft_compositor.c`), doing the
 work of the OpenGL3 renderer's shaders, and uses the GE only to scale the
-320x200 picture to the 480x272 screen. With the default `aspect` setting the
+320x200 picture to the 480x272 screen. Each frame goes to the GE as 8-bit
+palette indexes with a 256-colour palette (the GE looks up the colours), which
+is why the PSP build uses the standard palette (`USE_EXTENDED_PALETTE=OFF`; the
+1024-colour palette is only for mods). A frame that needs colours past the
+first 256 is sent as full colours instead. With the default `aspect` setting the
 picture keeps its 4:3 shape (362x272 with black side bars); `aspect=1`
 stretches it. `scaling_mode=1` turns on bilinear filtering. Every 300 frames
 the renderer logs its average time per frame.
@@ -32,7 +36,8 @@ psp-cmake -S . -B build/psp -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DUSE_MINIUPNPC=OFF -DUSE_NATPMP=OFF -DUSE_ARGTABLE=OFF \
   -DUSE_CONFUSE=OFF -DUSE_ZIP=OFF -DENABLE_MODMANAGER=OFF \
   -DBUILD_LANGUAGES=OFF -DOMF_AUDIO_BACKENDS=sdl \
-  -DOMF_VIDEO_RENDERERS=psp -DOMF_STRIP_GNU_BINARIES=OFF
+  -DOMF_VIDEO_RENDERERS=psp -DUSE_EXTENDED_PALETTE=OFF \
+  -DOMF_STRIP_GNU_BINARIES=OFF
 cmake --build build/psp --parallel
 sh packaging/psp/package.sh build/psp build/host/resources
 ```
