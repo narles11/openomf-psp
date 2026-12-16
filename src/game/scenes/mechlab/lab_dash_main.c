@@ -52,11 +52,14 @@ bool lab_dash_main_chr_load(component *c, void *userdata) {
     p1->chr = omf_calloc(1, sizeof(sd_chr_file));
     memcpy(p1->chr, chr, sizeof(sd_chr_file));
 
-    assert(oldchr != NULL);
+    // No pilot is loaded yet when the game starts without a remembered pilot,
+    // so there may be nothing to free.
     assert(oldchr != chr);
-    log_debug("Freeing previous CHR %s", str_c(&oldchr->pilot.name));
-    sd_chr_free(oldchr);
-    omf_free(oldchr);
+    if(oldchr != NULL) {
+        log_debug("Freeing previous CHR %s", str_c(&oldchr->pilot.name));
+        sd_chr_free(oldchr);
+        omf_free(oldchr);
+    }
 
     p1->pilot = &p1->chr->pilot;
 

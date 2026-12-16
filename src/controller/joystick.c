@@ -135,9 +135,16 @@ static int internal_joystick_poll(joystick *k, controller *ctrl, ctrl_event **ev
     }
 
     // button input
-    if(SDL_GameControllerGetButton(k->joy, k->keys->punch)) {
+    int punch = SDL_GameControllerGetButton(k->joy, k->keys->punch);
+    int kick = SDL_GameControllerGetButton(k->joy, k->keys->kick);
+#ifdef __PSP__
+    // PSP: Cross or Square punch, Circle or Triangle kick.
+    punch = punch || SDL_GameControllerGetButton(k->joy, SDL_CONTROLLER_BUTTON_X);
+    kick = kick || SDL_GameControllerGetButton(k->joy, SDL_CONTROLLER_BUTTON_Y);
+#endif
+    if(punch) {
         action |= ACT_PUNCH;
-    } else if(SDL_GameControllerGetButton(k->joy, k->keys->kick)) {
+    } else if(kick) {
         action |= ACT_KICK;
     }
 

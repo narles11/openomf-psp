@@ -14,6 +14,17 @@
 
 static_assert(SDL_MIXER_VERSION_ATLEAST(2, 6, 0), "SDL_mixer version should be 2.6.0 or later");
 
+#ifdef __PSP__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
+#include <pspthreadman.h>
+#pragma GCC diagnostic pop
+// Audio timing for the PSP renderer's log, in microseconds since it last read them.
+volatile unsigned psp_audio_music_us;   // Rendering music (audio thread)
+volatile unsigned psp_audio_convert_us; // Converting sound effects before they play (game thread)
+#define PSP_TIME_NOW() sceKernelGetSystemTimeLow()
+#endif
+
 static const audio_sample_rate supported_sample_rates[] = {
     {11025, 0, "11025Hz"},
     {22050, 0, "22050Hz"},
@@ -91,9 +102,59 @@ static inline void free_chunk(sdl_audio_context *ctx, const int i) {
     }
 }
 
+#ifdef __PSP__
+/**
+ * Converts an 8-bit mono sound to the device's 16-bit format with linear interpolation.
+ * SDL_ConvertAudio's resampler is too slow on a PSP: one sound could take longer than a frame.
+ */
+static bool psp_fast_chunk(const sdl_audio_context *ctx, Mix_Chunk *chunk, const char *src_buf, const size_t src_len,
+                           const int src_freq, const int volume) {
+    if(ctx->format != AUDIO_S16SYS || src_len == 0 || src_freq <= 0 || ctx->sample_rate <= 0 ||
+       (ctx->channels != 1 && ctx->channels != 2)) {
+        return false;
+    }
+    const uint8_t *src = (const uint8_t *)src_buf;
+    const uint32_t step = (uint32_t)(((uint64_t)src_freq << 16) / (uint64_t)ctx->sample_rate);
+    const size_t frames = (size_t)(((uint64_t)src_len << 16) / step);
+    if(frames == 0) {
+        return false;
+    }
+    const int channels = ctx->channels;
+    Sint16 *dst = SDL_malloc(frames * channels * sizeof(Sint16));
+    if(dst == NULL) {
+        log_error("Unable to allocate memory for sound buffer");
+        return false;
+    }
+    uint64_t pos = 0; // 16.16 position in the source
+    for(size_t i = 0; i < frames; i++, pos += step) {
+        const size_t at = pos >> 16;
+        const int a = (int)src[at] - 128;
+        const int b = (at + 1 < src_len) ? (int)src[at + 1] - 128 : a;
+        const int frac = (int)(pos & 0xFFFF);
+        const Sint16 v = (Sint16)((a * 256) + (((b - a) * frac) >> 8));
+        dst[i * channels] = v;
+        if(channels == 2) {
+            dst[i * 2 + 1] = v;
+        }
+    }
+    chunk->volume = volume;
+    chunk->abuf = (Uint8 *)dst;
+    chunk->alen = frames * channels * sizeof(Sint16);
+    chunk->allocated = 1;
+    return true;
+}
+#endif
+
 static bool audio_get_chunk(const sdl_audio_context *ctx, Mix_Chunk *chunk, const char *src_buf, const size_t src_len,
                             const int src_freq, const int volume) {
     SDL_AudioCVT cvt;
+#ifdef __PSP__
+    const unsigned convert_start = PSP_TIME_NOW();
+    if(psp_fast_chunk(ctx, chunk, src_buf, src_len, src_freq, volume)) {
+        psp_audio_convert_us += PSP_TIME_NOW() - convert_start;
+        return true;
+    }
+#endif
 
     if(SDL_BuildAudioCVT(&cvt, AUDIO_U8, 1, src_freq, ctx->format, ctx->channels, ctx->sample_rate) < 0) {
         log_error("Unable to build audio converter: %s", SDL_GetError());
@@ -119,6 +180,9 @@ static bool audio_get_chunk(const sdl_audio_context *ctx, Mix_Chunk *chunk, cons
     chunk->abuf = dst_buf;
     chunk->alen = cvt.len_cvt;
     chunk->allocated = 1;
+#ifdef __PSP__
+    psp_audio_convert_us += PSP_TIME_NOW() - convert_start;
+#endif
     return true;
 
 exit_1:
@@ -238,7 +302,13 @@ static void stop_music(void *userdata) {
 
 static void sdl_hook(void *userdata, Uint8 *stream, const int len) {
     sdl_audio_context *const ctx = userdata;
+#ifdef __PSP__
+    const unsigned start = PSP_TIME_NOW();
     music_source_render(&ctx->music, (char *)stream, len);
+    psp_audio_music_us += PSP_TIME_NOW() - start;
+#else
+    music_source_render(&ctx->music, (char *)stream, len);
+#endif
 }
 
 static void play_music(void *userdata, const music_source *src) {
