@@ -48,7 +48,7 @@ jobs:
             -DUSE_MINIUPNPC=OFF \
             -DUSE_NATPMP=OFF \
             -DUSE_ARGTABLE=OFF \
-            -DUSE_CONFUSE=OFF \
+            -DUSE_CONFUSE=ON \
             -DUSE_ZIP=OFF \
             -DENABLE_MODMANAGER=OFF \
             -DBUILD_LANGUAGES=OFF \

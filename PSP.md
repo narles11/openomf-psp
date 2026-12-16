@@ -14,6 +14,10 @@ picture keeps its 4:3 shape (362x272 with black side bars); `aspect=1`
 stretches it. `scaling_mode=1` turns on bilinear filtering. Every 300 frames
 the renderer logs its average time per frame.
 
+Settings are saved to `PSP/GAME/OpenOMF/OpenOMF/openomf.conf` (`USE_CONFUSE=ON`),
+so the game remembers the last tournament pilot and the display options.
+Player one always uses the PSP's own buttons, whatever the file says.
+
 `tools/psp_compositor_check/run.sh` compares the software compositor with the
 OpenGL3 renderer, pixel by pixel, on a Linux desktop.
 
@@ -34,7 +38,7 @@ cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build/host --target build_languages --parallel
 psp-cmake -S . -B build/psp -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DUSE_MINIUPNPC=OFF -DUSE_NATPMP=OFF -DUSE_ARGTABLE=OFF \
-  -DUSE_CONFUSE=OFF -DUSE_ZIP=OFF -DENABLE_MODMANAGER=OFF \
+  -DUSE_CONFUSE=ON -DUSE_ZIP=OFF -DENABLE_MODMANAGER=OFF \
   -DBUILD_LANGUAGES=OFF -DOMF_AUDIO_BACKENDS=sdl \
   -DOMF_VIDEO_RENDERERS=psp -DUSE_EXTENDED_PALETTE=OFF \
   -DOMF_STRIP_GNU_BINARIES=OFF
