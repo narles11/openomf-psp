@@ -1,7 +1,17 @@
 # PSP Development Build
 
-The current PSP target uses SDL2 audio and a NULL video renderer. It is intended
-for developers testing the port, not for playing the game.
+The current PSP target uses SDL2 audio and the PSP video renderer
+(`src/video/renderers/psp/`). It is intended for developers testing the port.
+
+The PSP renderer composites sprites on the CPU (`soft_compositor.c`), doing the
+work of the OpenGL3 renderer's shaders, and uses the GE only to scale the
+320x200 picture to the 480x272 screen. With the default `aspect` setting the
+picture keeps its 4:3 shape (362x272 with black side bars); `aspect=1`
+stretches it. `scaling_mode=1` turns on bilinear filtering. Every 300 frames
+the renderer logs its average time per frame.
+
+`tools/psp_compositor_check/run.sh` compares the software compositor with the
+OpenGL3 renderer, pixel by pixel, on a Linux desktop.
 
 Install the PSP SDK, a host C compiler, SDL2 development headers, CMake and
 `unzip`. Set `PSPDEV` and add `$PSPDEV/bin` to `PATH`.
@@ -22,12 +32,12 @@ psp-cmake -S . -B build/psp -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DUSE_MINIUPNPC=OFF -DUSE_NATPMP=OFF -DUSE_ARGTABLE=OFF \
   -DUSE_CONFUSE=OFF -DUSE_ZIP=OFF -DENABLE_MODMANAGER=OFF \
   -DBUILD_LANGUAGES=OFF -DOMF_AUDIO_BACKENDS=sdl \
-  -DOMF_VIDEO_RENDERERS=null -DOMF_STRIP_GNU_BINARIES=OFF
+  -DOMF_VIDEO_RENDERERS=psp -DOMF_STRIP_GNU_BINARIES=OFF
 cmake --build build/psp --parallel
 sh packaging/psp/package.sh build/psp build/host/resources
 ```
 
 The host build generates the language files from the current source. The PSP
 build produces `build/psp/EBOOT.PBP`; packaging adds the game data and languages
-to `build/psp/openomf-psp.zip`. To test startup and audio, copy
+to `build/psp/openomf-psp.zip`. To test, copy
 `build/psp/PSP/GAME/OpenOMF/` to `PSP/GAME/` on a PSP or PPSSPP Memory Stick.

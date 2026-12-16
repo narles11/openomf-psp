@@ -53,7 +53,7 @@ jobs:
             -DENABLE_MODMANAGER=OFF \
             -DBUILD_LANGUAGES=OFF \
             -DOMF_AUDIO_BACKENDS=sdl \
-            -DOMF_VIDEO_RENDERERS=null \
+            -DOMF_VIDEO_RENDERERS=psp \
             -DOMF_STRIP_GNU_BINARIES=OFF
       - name: Build
         run: cmake --build build/psp --parallel "$(nproc)"
