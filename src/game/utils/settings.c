@@ -329,6 +329,15 @@ void settings_load(void) {
         const struct_to_field *s2f = &struct_to_fields[i];
         settings_load_fields(s2f->_struct, s2f->fields, s2f->num_fields);
     }
+#ifdef __PSP__
+    // A PSP has no keyboard: player one always uses the built-in buttons,
+    // whatever an older config file says.
+    settings_keyboard *k = &_settings.keys;
+    k->ctrl_type1 = CTRL_TYPE_GAMEPAD;
+    omf_free(k->joy_name1);
+    k->joy_name1 = omf_strdup("PSP builtin joypad");
+    k->joy_offset1 = 0;
+#endif
 }
 
 void settings_save(void) {
