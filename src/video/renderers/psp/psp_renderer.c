@@ -31,6 +31,7 @@
 #define SCREEN_H 272
 #define FRAME_STRIDE 512 // Framebuffer row length in pixels; the GE wants a power of two.
 #define FRAME_BYTES (FRAME_STRIDE * SCREEN_H * 4)
+#define FRAME_BUFFERS 3 // Three screen buffers in VRAM: one shown, one waiting to be shown, one being drawn.
 
 #define TEX_STRIDE 512 // Texture row length in pixels; must be a power of two.
 #define TEX_W 512
@@ -65,7 +66,20 @@ typedef struct psp_context {
     unsigned stats_path_pixels[SOFT_DRAW_PATH_COUNT];
     unsigned stats_path_us[SOFT_DRAW_PATH_COUNT];
     unsigned stats_fx_rows; ///< Rows with effects when the frame was converted
+    unsigned stats_game_us;  ///< Outside the renderer: game ticks, input, sound
+    unsigned stats_frame_us; ///< From one shown frame to the next
+    unsigned stats_frame_max_us;
+    unsigned stats_late;       ///< Frames that missed a screen refresh
+    unsigned last_frame_end;   ///< When the previous render_finish returned
+    unsigned frame_start;      ///< When render_prepare was called
+    unsigned stats_last_vcount;
+    int draw_index;       ///< The VRAM buffer the GE draws the next frame into
+    unsigned flip_vcount; ///< Screen refresh count when the last frame was queued for display
 } psp_context;
+
+// Kept by the SDL audio backend.
+extern volatile unsigned psp_audio_music_us;
+extern volatile unsigned psp_audio_convert_us;
 
 // The GE reads these by address: keep them out of the heap and aligned.
 static unsigned int __attribute__((aligned(16))) display_list[DISPLAY_LIST_SIZE / sizeof(unsigned int)];
@@ -118,7 +132,7 @@ static bool setup_context(void *userdata, const video_mode *mode) {
     memset(frame_indexes, 0, sizeof(frame_indexes));
     memset(frame_colors, 0, sizeof(frame_colors));
 
-    // VRAM layout (offsets from the start of VRAM): draw buffer, display buffer.
+    // VRAM holds FRAME_BUFFERS screen buffers one after another; render_finish rotates through them.
     void *draw_buffer = (void *)0;
     void *disp_buffer = (void *)FRAME_BYTES;
 
@@ -134,11 +148,16 @@ static bool setup_context(void *userdata, const video_mode *mode) {
     sceGuDisable(GU_BLEND);
     sceGuEnable(GU_TEXTURE_2D);
     sceGuClearColor(0xFF000000);
-    sceGuClear(GU_COLOR_BUFFER_BIT);
+    for(int i = 0; i < FRAME_BUFFERS; i++) {
+        sceGuDrawBufferList(GU_PSM_8888, (void *)(i * FRAME_BYTES), FRAME_STRIDE);
+        sceGuClear(GU_COLOR_BUFFER_BIT);
+    }
     sceGuFinish();
     sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
     sceDisplayWaitVblankStart();
     sceGuDisplay(GU_TRUE);
+    ctx->draw_index = 0;
+    ctx->flip_vcount = sceDisplayGetVcount();
 
     vga_state_mark_dirty();
     log_info("PSP renderer initialized!");
@@ -204,6 +223,10 @@ static void move_target(void *userdata, int x, int y) {
 
 static void render_prepare(void *userdata, unsigned framebuffer_options) {
     psp_context *ctx = userdata;
+    ctx->frame_start = sceKernelGetSystemTimeLow();
+    if(ctx->last_frame_end != 0) {
+        ctx->stats_game_us += ctx->frame_start - ctx->last_frame_end;
+    }
     ctx->framebuffer_options = framebuffer_options;
     flush_remaps(ctx);
 }
@@ -246,6 +269,14 @@ static void log_stats(psp_context *ctx) {
         return;
     }
     const unsigned n = ctx->stats_frames;
+    const unsigned music_us = psp_audio_music_us;
+    const unsigned convert_us = psp_audio_convert_us;
+    psp_audio_music_us = 0;
+    psp_audio_convert_us = 0;
+    log_info("PSP frames: %u us average (%u fps), longest %u us, %u of %u missed a screen refresh; "
+             "game %u us; music %u us, sound conversion %u us",
+             ctx->stats_frame_us / n, ctx->stats_frame_us ? 1000000u * n / ctx->stats_frame_us : 0,
+             ctx->stats_frame_max_us, ctx->stats_late, n, ctx->stats_game_us / n, music_us / n, convert_us / n);
     log_info("PSP renderer, average per frame: sprites %u us, colours %u us, GE %u us, waiting for screen %u us",
              ctx->stats_draw_us / n, ctx->stats_resolve_us / n, ctx->stats_gpu_us / n, ctx->stats_wait_us / n);
     log_info("PSP renderer, sprites per frame: fast %u (%u px, %u us), effects %u (%u px, %u us), "
@@ -265,6 +296,10 @@ static void log_stats(psp_context *ctx) {
     memset(ctx->stats_path_pixels, 0, sizeof(ctx->stats_path_pixels));
     memset(ctx->stats_path_us, 0, sizeof(ctx->stats_path_us));
     ctx->stats_fx_rows = 0;
+    ctx->stats_game_us = 0;
+    ctx->stats_frame_us = 0;
+    ctx->stats_frame_max_us = 0;
+    ctx->stats_late = 0;
 }
 
 static void render_finish(void *userdata) {
@@ -298,6 +333,7 @@ static void render_finish(void *userdata) {
     const int filter = (ctx->mode.scaling_mode == 1) ? GU_LINEAR : GU_NEAREST;
 
     sceGuStart(GU_DIRECT, display_list);
+    sceGuDrawBufferList(GU_PSM_8888, (void *)(ctx->draw_index * FRAME_BYTES), FRAME_STRIDE);
     sceGuClearColor(0xFF000000);
     sceGuClear(GU_COLOR_BUFFER_BIT);
     if(indexed) {
@@ -333,14 +369,36 @@ static void render_finish(void *userdata) {
     sceGuFinish();
     sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
     const unsigned t2 = sceKernelGetSystemTimeLow();
-    // The PSP screen runs at 60 Hz; show each frame at the next refresh to avoid tearing.
-    sceDisplayWaitVblankStart();
-    sceGuSwapBuffers();
+    // The PSP screen runs at 60 Hz. The finished frame is shown from the next refresh on, so
+    // the picture never tears. Only one frame is queued per refresh: a frame that is ready
+    // before the refresh after the previous one waits for it. A late frame doesn't wait: with
+    // three buffers the GE never draws into the one on screen, and a frame that takes a bit
+    // longer than 16.7 ms is shown at the next refresh instead of every other refresh.
+    if(sceDisplayGetVcount() == ctx->flip_vcount) {
+        sceDisplayWaitVblankStart();
+    }
+    sceDisplaySetFrameBuf((uint8_t *)sceGeEdramGetAddr() + ctx->draw_index * FRAME_BYTES, FRAME_STRIDE,
+                          PSP_DISPLAY_PIXEL_FORMAT_8888, PSP_DISPLAY_SETBUF_NEXTFRAME);
+    ctx->flip_vcount = sceDisplayGetVcount();
+    ctx->draw_index = (ctx->draw_index + 1) % FRAME_BUFFERS;
     const unsigned t3 = sceKernelGetSystemTimeLow();
 
     ctx->stats_resolve_us += t1 - t0;
     ctx->stats_gpu_us += t2 - t1;
     ctx->stats_wait_us += t3 - t2;
+    const unsigned vcount = sceDisplayGetVcount();
+    if(ctx->last_frame_end != 0) {
+        const unsigned frame_us = t3 - ctx->last_frame_end;
+        ctx->stats_frame_us += frame_us;
+        if(frame_us > ctx->stats_frame_max_us) {
+            ctx->stats_frame_max_us = frame_us;
+        }
+        if(vcount - ctx->stats_last_vcount > 1) {
+            ctx->stats_late++;
+        }
+    }
+    ctx->stats_last_vcount = vcount;
+    ctx->last_frame_end = t3;
     log_stats(ctx);
 }
 

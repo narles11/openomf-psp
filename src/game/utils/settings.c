@@ -87,7 +87,11 @@ const field f_sound[] = {
     F_BOOL(settings_sound, music_mono, 0),
     F_INT(settings_sound, sound_vol, 5),
     F_INT(settings_sound, music_vol, 5),
+#ifdef __PSP__
+    F_INT(settings_sound, sample_rate, 44100), // The PSP's own rate: no resampling in the audio hardware
+#else
     F_INT(settings_sound, sample_rate, 48000),
+#endif
     F_INT(settings_sound, music_resampler, 1),
     F_STRING(settings_sound, player, ""),
     F_INT(settings_sound, music_type, 0),
