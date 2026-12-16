@@ -165,7 +165,7 @@ static int run_scene(renderer *gl, int scene, int kinds_mask, unsigned fbopts, i
                          it->flip, it->options);
         d = it->dst;
         soft_compositor_draw(&comp, &it->s, &d, it->remap_offset, it->remap_rounds, it->pal_off, it->pal_lim,
-                             it->opacity, it->flip, it->options);
+                             it->opacity, it->flip, it->options, NULL);
     }
     gl_shot_ready = 0;
     gl->capture_screen(gl->ctx, shot_cb);
@@ -323,6 +323,7 @@ int main(int argc, char **argv) {
     }
     printf("Indexed (256-colour) output used for %d of %d scenes, and matched the colour output.\n", indexed_frames,
            scene);
+    soft_compositor_close(&comp);
     gl.close_context(gl.ctx);
     gl.destroy(&gl);
     printf(fails ? "FAIL\n" : "PASS\n");

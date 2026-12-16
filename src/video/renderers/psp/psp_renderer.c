@@ -14,6 +14,7 @@
 #include <pspdisplay.h>
 #include <pspge.h>
 #include <pspgu.h>
+#include <psppower.h>
 #include <pspthreadman.h>
 #include <psputils.h>
 #pragma GCC diagnostic pop
@@ -59,6 +60,11 @@ typedef struct psp_context {
     unsigned stats_resolve_us; ///< Converting the composited frame to colours
     unsigned stats_gpu_us;     ///< Scaling to the screen on the GE
     unsigned stats_wait_us;    ///< Waiting for the screen refresh
+    // Sprites by code path, summed over STATS_FRAMES frames.
+    unsigned stats_path_draws[SOFT_DRAW_PATH_COUNT];
+    unsigned stats_path_pixels[SOFT_DRAW_PATH_COUNT];
+    unsigned stats_path_us[SOFT_DRAW_PATH_COUNT];
+    unsigned stats_fx_rows; ///< Rows with effects when the frame was converted
 } psp_context;
 
 // The GE reads these by address: keep them out of the heap and aligned.
@@ -81,6 +87,19 @@ static const char *get_name(void) {
     return "PSP";
 }
 
+/**
+ * Time a fixed loop, as a check of the real processor speed: custom firmware can set the clock
+ * without the clock functions knowing. About 20 ms at 333 MHz.
+ */
+static void log_clock_check(void) {
+    volatile unsigned counter = 0;
+    const unsigned start = sceKernelGetSystemTimeLow();
+    for(unsigned i = 0; i < 1000000; i++) {
+        counter++;
+    }
+    log_info("PSP clock check: 1000000 loop steps took %u us", sceKernelGetSystemTimeLow() - start);
+}
+
 static bool setup_context(void *userdata, const video_mode *mode) {
     psp_context *ctx = userdata;
     ctx->mode = *mode;
@@ -89,6 +108,13 @@ static bool setup_context(void *userdata, const video_mode *mode) {
     ctx->target_move_y = 0;
     ctx->screenshot_cb = NULL;
     soft_compositor_init(&ctx->compositor);
+
+    // PSP programs start with the processor at 222 MHz. 333 MHz is the fastest official setting.
+    const int clock_before = scePowerGetCpuClockFrequencyInt();
+    scePowerSetClockFrequency(333, 333, 166);
+    log_info("PSP processor clock: %d MHz before, %d MHz now (bus %d MHz)", clock_before,
+             scePowerGetCpuClockFrequencyInt(), scePowerGetBusClockFrequencyInt());
+    log_clock_check();
     memset(frame_indexes, 0, sizeof(frame_indexes));
     memset(frame_colors, 0, sizeof(frame_colors));
 
@@ -127,6 +153,8 @@ static bool reset_context_with(void *userdata, const video_mode *mode) {
 }
 
 static void close_context(void *userdata) {
+    psp_context *ctx = userdata;
+    soft_compositor_close(&ctx->compositor);
     sceGuDisplay(GU_FALSE);
     sceGuTerm();
     log_info("PSP renderer closed.");
@@ -157,9 +185,15 @@ static void draw_surface(void *userdata, const surface *src_surface, irect *dst,
     if(options & SPRITE_REMAP) {
         flush_remaps(ctx);
     }
-    soft_compositor_draw(&ctx->compositor, src_surface, dst, remap_offset, remap_rounds, palette_offset, palette_limit,
-                         opacity, flip_mode, options);
-    ctx->stats_draw_us += sceKernelGetSystemTimeLow() - start;
+    int pixels;
+    const soft_draw_path path =
+        soft_compositor_draw(&ctx->compositor, src_surface, dst, remap_offset, remap_rounds, palette_offset,
+                             palette_limit, opacity, flip_mode, options, &pixels);
+    const unsigned elapsed = sceKernelGetSystemTimeLow() - start;
+    ctx->stats_draw_us += elapsed;
+    ctx->stats_path_draws[path]++;
+    ctx->stats_path_pixels[path] += pixels;
+    ctx->stats_path_us[path] += elapsed;
 }
 
 static void move_target(void *userdata, int x, int y) {
@@ -214,11 +248,23 @@ static void log_stats(psp_context *ctx) {
     const unsigned n = ctx->stats_frames;
     log_info("PSP renderer, average per frame: sprites %u us, colours %u us, GE %u us, waiting for screen %u us",
              ctx->stats_draw_us / n, ctx->stats_resolve_us / n, ctx->stats_gpu_us / n, ctx->stats_wait_us / n);
+    log_info("PSP renderer, sprites per frame: fast %u (%u px, %u us), effects %u (%u px, %u us), "
+             "shadow %u (%u px, %u us), skipped %u; rows with effects %u",
+             ctx->stats_path_draws[SOFT_DRAW_FAST] / n, ctx->stats_path_pixels[SOFT_DRAW_FAST] / n,
+             ctx->stats_path_us[SOFT_DRAW_FAST] / n, ctx->stats_path_draws[SOFT_DRAW_EFFECTS] / n,
+             ctx->stats_path_pixels[SOFT_DRAW_EFFECTS] / n, ctx->stats_path_us[SOFT_DRAW_EFFECTS] / n,
+             ctx->stats_path_draws[SOFT_DRAW_SHADOW] / n, ctx->stats_path_pixels[SOFT_DRAW_SHADOW] / n,
+             ctx->stats_path_us[SOFT_DRAW_SHADOW] / n, ctx->stats_path_draws[SOFT_DRAW_SKIPPED] / n,
+             ctx->stats_fx_rows / n);
     ctx->stats_frames = 0;
     ctx->stats_draw_us = 0;
     ctx->stats_resolve_us = 0;
     ctx->stats_gpu_us = 0;
     ctx->stats_wait_us = 0;
+    memset(ctx->stats_path_draws, 0, sizeof(ctx->stats_path_draws));
+    memset(ctx->stats_path_pixels, 0, sizeof(ctx->stats_path_pixels));
+    memset(ctx->stats_path_us, 0, sizeof(ctx->stats_path_us));
+    ctx->stats_fx_rows = 0;
 }
 
 static void render_finish(void *userdata) {
@@ -229,6 +275,9 @@ static void render_finish(void *userdata) {
 
     // The previous frame's GE work finished in sceGuSync below, so the buffers are free to overwrite.
     // The GE reads main memory directly, not through the CPU cache, so each buffer is written out after.
+    for(int y = 0; y < NATIVE_H; y++) {
+        ctx->stats_fx_rows += ctx->compositor.row_fx[y];
+    }
     const bool indexed =
         soft_compositor_resolve_indexed(&ctx->compositor, frame_indexes, TEX_STRIDE, ctx->framebuffer_options);
     if(indexed) {

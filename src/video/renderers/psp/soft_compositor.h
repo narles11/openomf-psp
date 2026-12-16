@@ -30,6 +30,19 @@
 #include "video/vga_remap.h"
 #include "video/video_mode.h"
 
+#define SOFT_OPAQUE_CACHE_SIZE 8
+
+/** Which rows of a surface have no transparent pixels, so they can be copied whole. */
+typedef struct soft_opaque_rows {
+    const vga_pixel *data;
+    unsigned int guid;
+    int w;
+    int h;
+    int transparent;
+    uint8_t *opaque; ///< One flag per row
+    unsigned last_use;
+} soft_opaque_rows;
+
 typedef struct soft_compositor {
     vga_pixel index[NATIVE_W * NATIVE_H]; ///< Palette index per pixel
     uint32_t fx[NATIVE_W * NATIVE_H];     ///< Packed remap, transl and add values, see soft_compositor.c
@@ -43,12 +56,27 @@ typedef struct soft_compositor {
     // How shaders/rgba.frag decodes the remap channel, see soft_compositor_init().
     uint8_t remap_decode[256];
 
+    soft_opaque_rows opaque_cache[SOFT_OPAQUE_CACHE_SIZE];
+    unsigned opaque_clock;
+
     // Opacity decimation thresholds, 16.16 fixed point fractions.
     uint32_t noise_row[NATIVE_H];
     uint32_t noise_col[NATIVE_W];
 } soft_compositor;
 
+/** Which code path drew a sprite, for performance statistics. */
+typedef enum
+{
+    SOFT_DRAW_SKIPPED, ///< Nothing visible
+    SOFT_DRAW_FAST,    ///< Opaque sprite with no effects
+    SOFT_DRAW_EFFECTS, ///< Palette offset, remap, translucency, additive or opacity
+    SOFT_DRAW_SHADOW,  ///< Shadow
+    SOFT_DRAW_PATH_COUNT,
+} soft_draw_path;
+
 void soft_compositor_init(soft_compositor *c);
+
+void soft_compositor_close(soft_compositor *c);
 
 void soft_compositor_set_palette(soft_compositor *c, const vga_palette *pal, int first, int last);
 
@@ -56,10 +84,13 @@ void soft_compositor_set_remaps(soft_compositor *c, const vga_remap_tables *rema
 
 /**
  * Draw one surface into the paletted framebuffer, with the same arguments as renderer draw_surface.
+ *
+ * @param pixels If not NULL, receives the number of screen pixels the sprite covers.
+ * @return The code path that drew it.
  */
-void soft_compositor_draw(soft_compositor *c, const surface *src, const irect *dst, int remap_offset, int remap_rounds,
-                          int palette_offset, int palette_limit, int opacity, unsigned int flip_mode,
-                          unsigned int options);
+soft_draw_path soft_compositor_draw(soft_compositor *c, const surface *src, const irect *dst, int remap_offset,
+                                    int remap_rounds, int palette_offset, int palette_limit, int opacity,
+                                    unsigned int flip_mode, unsigned int options, int *pixels);
 
 /**
  * Convert the paletted framebuffer to final palette indexes, for display through a 256-colour palette.
@@ -67,11 +98,13 @@ void soft_compositor_draw(soft_compositor *c, const surface *src, const irect *d
  * @param out Destination, NATIVE_W x NATIVE_H bytes.
  * @param stride Distance between output rows, in bytes.
  * @param framebuffer_options Options given to render_prepare (FBUFOPT_*).
+ * Rows whose effects have all been drawn over get their row flag cleared.
+ *
  * @return false if some pixel's colour is outside the first 256 palette entries (or outside the palette,
  *         which the OpenGL3 renderer shows as black). The output is then incomplete: use
  *         soft_compositor_resolve() for this frame instead.
  */
-bool soft_compositor_resolve_indexed(const soft_compositor *c, uint8_t *out, int stride, unsigned framebuffer_options);
+bool soft_compositor_resolve_indexed(soft_compositor *c, uint8_t *out, int stride, unsigned framebuffer_options);
 
 /**
  * Convert the paletted framebuffer to colours.
@@ -80,7 +113,7 @@ bool soft_compositor_resolve_indexed(const soft_compositor *c, uint8_t *out, int
  * @param stride Distance between output rows, in pixels.
  * @param framebuffer_options Options given to render_prepare (FBUFOPT_*).
  */
-void soft_compositor_resolve(const soft_compositor *c, uint32_t *out, int stride, unsigned framebuffer_options);
+void soft_compositor_resolve(soft_compositor *c, uint32_t *out, int stride, unsigned framebuffer_options);
 
 /**
  * Copy the palette indexes of an area into a new surface (for render_area_finish).
