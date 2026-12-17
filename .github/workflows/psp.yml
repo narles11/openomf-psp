@@ -96,16 +96,16 @@ jobs:
           find dist -maxdepth 4 | head -n 20
           zip_path=$(find dist -name 'openomf-psp.zip' -type f | head -n 1)
           if [ -n "$zip_path" ]; then
-            mv "$zip_path" "openomf-psp-$TAG.zip"
+            mv "$zip_path" "openomf-$TAG.zip"
           else
             # download-artifact unpacks the zip, so pack the PSP folder again.
             psp_dir=$(find dist -type d -name PSP | head -n 1)
             test -s "$psp_dir/GAME/OpenOMF/EBOOT.PBP"
-            (cd "$(dirname "$psp_dir")" && zip -qr "$GITHUB_WORKSPACE/openomf-psp-$TAG.zip" PSP)
+            (cd "$(dirname "$psp_dir")" && zip -qr "$GITHUB_WORKSPACE/openomf-$TAG.zip" PSP)
           fi
-          unzip -l "openomf-psp-$TAG.zip" | grep -q 'PSP/GAME/OpenOMF/EBOOT.PBP'
-          gh release create "$TAG" "openomf-psp-$TAG.zip" \
+          unzip -l "openomf-$TAG.zip" | grep -q 'PSP/GAME/OpenOMF/EBOOT.PBP'
+          gh release create "$TAG" "openomf-$TAG.zip" \
             --target "$GITHUB_SHA" \
-            --title "OpenOMF for PSP $TAG (test build)" \
+            --title "OpenOMF for PSP ${TAG#psp-} (test build)" \
             --notes-file packaging/psp/RELEASE_NOTES.md \
             --prerelease
