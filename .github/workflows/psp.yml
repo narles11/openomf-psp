@@ -2,9 +2,16 @@ name: PSP
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Publish a GitHub release with this tag (e.g. psp-v0.1.0). Leave empty to only build.'
+        required: false
+        default: ''
   push:
     branches:
       - master
+    tags:
+      - 'psp-v*'
   pull_request:
 
 jobs:
@@ -67,3 +74,30 @@ jobs:
           path: build/psp/openomf-psp.zip
           archive: false
           if-no-files-found: error
+
+  release:
+    name: Publish PSP release
+    needs: psp
+    if: inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/psp-v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download PSP game
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          zip_path=$(find dist -name 'openomf-psp.zip' -type f | head -n 1)
+          test -n "$zip_path"
+          mv "$zip_path" "openomf-psp-$TAG.zip"
+          gh release create "$TAG" "openomf-psp-$TAG.zip" \
+            --target "$GITHUB_SHA" \
+            --title "OpenOMF for PSP $TAG (test build)" \
+            --notes-file packaging/psp/RELEASE_NOTES.md \
+            --prerelease
