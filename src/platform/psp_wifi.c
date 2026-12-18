@@ -33,6 +33,7 @@ static int config_id = 0;
 static bool left_idle = false;       // seen any state but "disconnected" since connecting
 static bool connect_pending = false; // sceNetApctlConnect said "busy"; asking again
 static uint64_t last_try = 0;
+static int logged_state = -1; // last Wi-Fi state written to the log
 static char error_buf[40];
 static uint64_t connect_start = 0;
 static char ip[16] = "";
@@ -142,6 +143,7 @@ static bool try_connect(void) {
     if(ret >= 0) {
         log_info("Wi-Fi: connecting with saved connection %d", config_id);
         connect_pending = false;
+        logged_state = -1;
         connect_start = time_ms();
         return true;
     }
@@ -208,6 +210,12 @@ psp_wifi_status psp_wifi_poll(void) {
     int state = PSP_NET_APCTL_STATE_DISCONNECTED;
     if(sceNetApctlGetState(&state) < 0) {
         return status;
+    }
+    if(state != logged_state) {
+        // 0 disconnected, 1 scanning, 2 joining, 3 getting an address, 4 connected,
+        // 5 checking the password (EAP), 6 exchanging keys (WPA).
+        log_info("Wi-Fi: state %d after %u ms", state, (unsigned)(time_ms() - connect_start));
+        logged_state = state;
     }
     if(state == PSP_NET_APCTL_STATE_GOT_IP) {
         if(status != PSP_WIFI_CONNECTED) {
