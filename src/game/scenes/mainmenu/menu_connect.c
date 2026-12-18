@@ -95,6 +95,9 @@ void menu_connect_start(component *c, void *userdata) {
         return;
     }
     log_info("Connect pressed, address '%s'", addr);
+    // Stop listening for game announcements. Nothing reads them while connecting, and on a real
+    // PSP the unread messages pile up in the network library's small memory until it runs out.
+    lan_finder_stop(&local->finder);
 #endif
 
     // Set up enet host

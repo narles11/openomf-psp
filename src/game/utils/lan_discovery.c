@@ -80,6 +80,9 @@ bool lan_finder_start(lan_finder *f) {
     enet_socket_set_option(f->socket, ENET_SOCKOPT_REUSEADDR, 1);
     enet_socket_set_option(f->socket, ENET_SOCKOPT_NONBLOCK, 1);
     enet_socket_set_option(f->socket, ENET_SOCKOPT_BROADCAST, 1);
+    // Announcements are tiny and only the newest matters: keep few waiting, so unread ones
+    // cannot use up a PSP's small network memory.
+    enet_socket_set_option(f->socket, ENET_SOCKOPT_RCVBUF, 2048);
     ENetAddress any;
     any.host = ENET_HOST_ANY;
     any.port = LAN_DISCOVERY_PORT;
