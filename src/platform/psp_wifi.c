@@ -19,12 +19,21 @@
 #define CONNECT_TIMEOUT_MS 30000
 // After asking to connect, the PSP can still report "disconnected" for a moment.
 #define CONNECT_GRACE_MS 3000
+// "Busy" errors from sceNetApctlConnect: the Wi-Fi is still finishing something
+// else (seen on a PSP Go right after starting). Ask again until this long.
+#define APCTL_ERROR_NOT_DISCONNECTED 0x80410A04
+#define APCTL_ERROR_BUSY 0x80410A80
+#define BUSY_RETRY_MS 500
+#define BUSY_GIVE_UP_MS 15000
 
 static bool modules_loaded = false;
 static bool net_ready = false;
 static psp_wifi_status status = PSP_WIFI_IDLE;
 static int config_id = 0;
-static bool left_idle = false; // seen any state but "disconnected" since connecting
+static bool left_idle = false;       // seen any state but "disconnected" since connecting
+static bool connect_pending = false; // sceNetApctlConnect said "busy"; asking again
+static uint64_t last_try = 0;
+static char error_buf[40];
 static uint64_t connect_start = 0;
 static char ip[16] = "";
 static char broadcast_ip[16] = "";
@@ -126,6 +135,36 @@ static void read_addresses(void) {
     }
 }
 
+// Asks the PSP to join saved connection `config_id`. Returns false if it refused for good.
+static bool try_connect(void) {
+    last_try = time_ms();
+    int ret = sceNetApctlConnect(config_id);
+    if(ret >= 0) {
+        log_info("Wi-Fi: connecting with saved connection %d", config_id);
+        connect_pending = false;
+        connect_start = time_ms();
+        return true;
+    }
+    unsigned code = (unsigned)ret;
+    if((code == APCTL_ERROR_BUSY || code == APCTL_ERROR_NOT_DISCONNECTED) &&
+       time_ms() - connect_start < BUSY_GIVE_UP_MS) {
+        int state = -1;
+        sceNetApctlGetState(&state);
+        log_info("Wi-Fi: busy (0x%08X, state %d), asking again", code, state);
+        if(code == APCTL_ERROR_NOT_DISCONNECTED) {
+            sceNetApctlDisconnect();
+        }
+        return true;
+    }
+    log_error("Wi-Fi: sceNetApctlConnect(%d) failed: 0x%08X", config_id, code);
+    connect_pending = false;
+    status = PSP_WIFI_FAILED;
+    // Show Sony's code on screen, so it can be reported without the log.
+    snprintf(error_buf, sizeof(error_buf), "WI-FI ERROR %08X", code);
+    error = error_buf;
+    return false;
+}
+
 bool psp_wifi_connect(int id) {
     if(!psp_wifi_switch_on()) {
         status = PSP_WIFI_FAILED;
@@ -148,23 +187,22 @@ bool psp_wifi_connect(int id) {
     config_id = id;
     ip[0] = '\0';
     broadcast_ip[0] = '\0';
-    int ret = sceNetApctlConnect(id);
-    if(ret < 0) {
-        log_error("Wi-Fi: sceNetApctlConnect(%d) failed: 0x%08X", id, (unsigned)ret);
-        status = PSP_WIFI_FAILED;
-        error = "COULD NOT USE THAT CONNECTION";
-        return false;
-    }
-    log_info("Wi-Fi: connecting with saved connection %d", id);
     status = PSP_WIFI_CONNECTING;
     left_idle = false;
+    connect_pending = true;
     connect_start = time_ms();
     error = "";
-    return true;
+    return try_connect();
 }
 
 psp_wifi_status psp_wifi_poll(void) {
     if(!net_ready || (status != PSP_WIFI_CONNECTING && status != PSP_WIFI_CONNECTED)) {
+        return status;
+    }
+    if(connect_pending) {
+        if(time_ms() - last_try >= BUSY_RETRY_MS) {
+            try_connect();
+        }
         return status;
     }
     int state = PSP_NET_APCTL_STATE_DISCONNECTED;
@@ -237,6 +275,7 @@ void psp_wifi_close(void) {
         modules_loaded = false;
     }
     status = PSP_WIFI_IDLE;
+    connect_pending = false;
     config_id = 0;
     ip[0] = '\0';
     broadcast_ip[0] = '\0';
