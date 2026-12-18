@@ -11,6 +11,11 @@
 #include "utils/allocator.h"
 #include "utils/c_string_util.h"
 #include "utils/log.h"
+#ifdef __PSP__
+#include "game/utils/lan_discovery.h"
+#include "platform/psp_wifi.h"
+#include <string.h>
+#endif
 
 typedef struct {
     time_t connect_start;
@@ -20,6 +25,11 @@ typedef struct {
     component *port_input;
     component *connect_button;
     component *cancel_button;
+#ifdef __PSP__
+    lan_finder finder; // listens for games announced on the same network
+    component *status_label;
+    char found_ip[32];
+#endif
     scene *s;
 } connect_menu_data;
 
@@ -44,6 +54,9 @@ void menu_connect_free(component *c) {
     }
     local->controllers_created = 0;
     local->host = NULL;
+#ifdef __PSP__
+    lan_finder_stop(&local->finder);
+#endif
     omf_free(local);
     menu_set_userdata(c, local);
 }
@@ -107,6 +120,9 @@ void menu_connect_cancel(component *c, void *userdata) {
 
     // Finish menu
     menu_finish(component_get_parent(c));
+#ifdef __PSP__
+    lan_finder_stop(&local->finder);
+#endif
 
     // Clean up host
     if(local->host && !local->controllers_created) {
@@ -116,9 +132,37 @@ void menu_connect_cancel(component *c, void *userdata) {
     local->host = NULL;
 }
 
+#ifdef __PSP__
+// Fills in the address of a game found on this network, so the player only has to press CONNECT.
+static void menu_connect_psp_find(component *menu, connect_menu_data *local) {
+    char ip[32];
+    uint16_t port;
+    if(!lan_finder_poll(&local->finder, ip, sizeof(ip), &port) || component_is_disabled(local->addr_input)) {
+        return;
+    }
+    if(strcmp(ip, local->found_ip) == 0) {
+        return;
+    }
+    snprintf(local->found_ip, sizeof(local->found_ip), "%s", ip);
+    textinput_set_text(local->addr_input, ip);
+    char port_s[highest_port_digits + 1];
+    snprintf(port_s, sizeof(port_s), "%u", port);
+    textinput_set_text(local->port_input, port_s);
+    char buf[64];
+    snprintf(buf, sizeof(buf), "FOUND A GAME AT %s", ip);
+    label_set_text(local->status_label, buf);
+    menu_select(menu, local->connect_button);
+}
+#endif
+
 void menu_connect_tick(component *c) {
     connect_menu_data *local = menu_get_userdata(c);
     game_state *gs = local->s->gs;
+#ifdef __PSP__
+    if(!local->host) {
+        menu_connect_psp_find(c, local);
+    }
+#endif
     if(local->host) {
         ENetEvent event;
         while(!local->controllers_created && enet_host_service(local->host, &event, 0) > 0) {
@@ -205,8 +249,27 @@ component *menu_connect_create(scene *s) {
     local->controllers_created = 0;
     local->connect_start = 0;
 
-    local->addr_input = textinput_create(40, "Enter an IP address or hostname you wish to connect to.",
-                                         settings_get()->net.net_connect_ip);
+    const char *start_addr = settings_get()->net.net_connect_ip;
+#ifdef __PSP__
+    local->finder.socket = ENET_SOCKET_NULL;
+    lan_finder_start(&local->finder);
+    // With no address saved yet, start from this console's own network (like "192.168.1."),
+    // so only the last number needs entering with the buttons.
+    char own_net[20] = "";
+    if(start_addr == NULL || strcmp(start_addr, "localhost") == 0) {
+        const char *ip = psp_wifi_ip();
+        const char *last_dot = strrchr(ip, '.');
+        if(last_dot && (size_t)(last_dot - ip) + 2 <= sizeof(own_net)) {
+            memcpy(own_net, ip, last_dot - ip + 1);
+            own_net[last_dot - ip + 1] = '\0';
+            start_addr = own_net;
+        }
+    }
+    local->status_label = label_create("LOOKING FOR GAMES ON THIS NETWORK...");
+    label_set_text_horizontal_align(local->status_label, TEXT_ALIGN_CENTER);
+    menu_attach(menu, local->status_label);
+#endif
+    local->addr_input = textinput_create(40, "Enter an IP address or hostname you wish to connect to.", start_addr);
     local->port_input = textinput_create(highest_port_digits + 1, "Enter the remote port you wish to connect to.", "");
     textinput_set_font(local->addr_input, FONT_BIG);
     textinput_set_font(local->port_input, FONT_BIG);

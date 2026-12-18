@@ -168,6 +168,9 @@ const field f_net[] = {
     F_INT(settings_network, net_ext_port_end, 0),
     F_BOOL(settings_network, net_use_pmp, 1),
     F_BOOL(settings_network, net_use_upnp, 1),
+#ifdef __PSP__
+    F_INT(settings_network, net_psp_wifi_config, 1),
+#endif
 };
 
 // Map struct to field

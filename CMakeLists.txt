@@ -202,6 +202,10 @@ endif()
 if(NOT USE_ZIP)
     list(FILTER OPENOMF_SRC EXCLUDE REGEX "^src/vendored/zip/")
 endif()
+# PSP-only platform code (Wi-Fi).
+if(NOT PSP)
+    list(FILTER OPENOMF_SRC EXCLUDE REGEX "^src/platform/psp_")
+endif()
 
 # Remove all player plugin source code from OPENOMF_SRC
 list(FILTER OPENOMF_SRC EXCLUDE REGEX "^src/audio/backends/.*/")

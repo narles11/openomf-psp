@@ -7,6 +7,10 @@
 #include "game/gui/gui.h"
 #include "game/protos/scene.h"
 #include "game/utils/nat.h"
+#ifdef __PSP__
+#include "game/utils/lan_discovery.h"
+#include "platform/psp_wifi.h"
+#endif
 #include "game/utils/settings.h"
 #include "utils/allocator.h"
 #include "utils/log.h"
@@ -16,6 +20,9 @@ typedef struct {
     int controllers_created;
     component *cancel_button;
     nat_ctx nat;
+#ifdef __PSP__
+    lan_announcer lan; // tells consoles on the same network that a game is waiting here
+#endif
     scene *s;
 } listen_menu_data;
 
@@ -27,6 +34,9 @@ void menu_listen_free(component *c) {
     local->host = NULL;
     local->controllers_created = 0;
     nat_free(&local->nat);
+#ifdef __PSP__
+    lan_announce_stop(&local->lan);
+#endif
     omf_free(local);
     menu_set_userdata(c, local);
 }
@@ -34,6 +44,11 @@ void menu_listen_free(component *c) {
 void menu_listen_tick(component *c) {
     listen_menu_data *local = menu_get_userdata(c);
     game_state *gs = local->s->gs;
+#ifdef __PSP__
+    if(local->host && !local->controllers_created) {
+        lan_announce_tick(&local->lan);
+    }
+#endif
     if(local->host) {
         ENetEvent event;
         while(!local->controllers_created && enet_host_service(local->host, &event, 0) > 0) {
@@ -96,6 +111,9 @@ void menu_listen_tick(component *c) {
                       c2->rtt);
             local->host = NULL;
             local->controllers_created = 0;
+#ifdef __PSP__
+            lan_announce_stop(&local->lan);
+#endif
 
             // force the match to use reasonable defaults
             game_state_match_settings_defaults(gs);
@@ -116,18 +134,30 @@ void menu_listen_cancel(component *c, void *userdata) {
     local->controllers_created = 0;
     local->host = NULL;
     nat_free(&local->nat);
+#ifdef __PSP__
+    lan_announce_stop(&local->lan);
+#endif
 }
 
 component *menu_listen_create(scene *s) {
     listen_menu_data *local = omf_calloc(1, sizeof(listen_menu_data));
     s->gs->role = ROLE_SERVER;
     local->s = s;
+#ifdef __PSP__
+    local->lan.socket = ENET_SOCKET_NULL;
+#endif
 
     // Form address (host)
     ENetAddress address;
     address.host = ENET_HOST_ANY;
     address.port = settings_get()->net.net_listen_port_start;
 
+#ifdef __PSP__
+    // Use the port the other side tries by default, so joining by hand needs only the address.
+    if(address.port == 0) {
+        address.port = settings_get()->net.net_connect_port;
+    }
+#endif
     if(address.port == 0) {
         address.port = rand_int(65535 - 1024) + 1024;
     }
@@ -192,6 +222,9 @@ component *menu_listen_create(scene *s) {
         }
     }
     enet_socket_set_option(local->host->socket, ENET_SOCKOPT_REUSEADDR, 1);
+#ifdef __PSP__
+    lan_announce_start(&local->lan, address.port, psp_wifi_broadcast_ip());
+#endif
 
     // Create the menu
     component *menu = menu_create();
@@ -204,6 +237,12 @@ component *menu_listen_create(scene *s) {
     } else {
         snprintf(buf, sizeof(buf), "Waiting for connections to port %d.", ext_port ? ext_port : address.port);
     }
+#ifdef __PSP__
+    // Show this console's address, which the other player can enter if their console does not find this game.
+    if(psp_wifi_ip()[0]) {
+        snprintf(buf, sizeof(buf), "Waiting for a player to join %s port %d.", psp_wifi_ip(), address.port);
+    }
+#endif
     component *waiting_label = label_create(buf);
     component_set_size_hints(waiting_label, 151, -1);
     label_set_text_horizontal_align(waiting_label, TEXT_ALIGN_CENTER);

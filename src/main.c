@@ -3,6 +3,7 @@
 #include "game/game_state.h"
 #include "game/utils/settings.h"
 #include "game/utils/version.h"
+#include "platform/psp_wifi.h"
 #include "platform/time.h"
 #include "resources/resource_files.h"
 #include "resources/resource_paths.h"
@@ -289,6 +290,9 @@ int main(int argc, char *argv[]) {
     // Close everything
     engine_close();
 exit_5:
+#ifdef __PSP__
+    psp_wifi_close();
+#endif
     enet_deinitialize();
 exit_4:
     joystick_close();

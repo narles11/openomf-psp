@@ -1,0 +1,44 @@
+#ifndef LAN_DISCOVERY_H
+#define LAN_DISCOVERY_H
+
+// Finds network games on the same local network (the same router), so a player
+// can join without typing the host's address. The host sends a small "a game
+// is waiting here" message to the whole network about once a second; a joining
+// player listens for it.
+
+#include <enet/enet.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define LAN_DISCOVERY_PORT 2098
+#define LAN_DISCOVERY_MAX_TARGETS 2
+
+typedef struct {
+    ENetSocket socket;
+    ENetAddress targets[LAN_DISCOVERY_MAX_TARGETS];
+    int target_count;
+    uint16_t game_port;
+    uint64_t last_send_ms;
+} lan_announcer;
+
+typedef struct {
+    ENetSocket socket;
+} lan_finder;
+
+// Starts announcing a game that accepts connections on `game_port`. It always
+// announces to 255.255.255.255; `extra_target` adds another address, such as
+// the network's own broadcast address ("192.168.1.255"), and may be NULL.
+bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_target);
+// Sends the announcement if a second has passed since the last one.
+void lan_announce_tick(lan_announcer *a);
+void lan_announce_stop(lan_announcer *a);
+
+// Starts listening for announcements.
+bool lan_finder_start(lan_finder *f);
+// Reads waiting announcements. Returns true and fills in the host's address
+// and game port when one has arrived since the last call.
+bool lan_finder_poll(lan_finder *f, char *host_ip, size_t host_ip_len, uint16_t *game_port);
+void lan_finder_stop(lan_finder *f);
+
+#endif // LAN_DISCOVERY_H
