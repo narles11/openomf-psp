@@ -85,10 +85,22 @@ void menu_connect_start(component *c, void *userdata) {
         }
     }
 
+#ifdef __PSP__
+    // Only accept a numeric address like 192.168.1.23. Anything else would go to the PSP's
+    // name lookup, which waits for a name server and can freeze the game on a home network.
+    ENetAddress check;
+    if(enet_address_set_host_ip(&check, addr) != 0) {
+        log_info("Not a valid address: '%s'", addr);
+        label_set_text(local->status_label, "ENTER AN ADDRESS LIKE 192.168.1.23");
+        return;
+    }
+    log_info("Connect pressed, address '%s'", addr);
+#endif
+
     // Set up enet host
     local->host = enet_host_create(NULL, 1, 3, 0, 0);
     if(local->host == NULL) {
-        log_debug("Failed to initialize ENet client");
+        log_info("Failed to initialize ENet client");
         return;
     }
 
@@ -99,7 +111,11 @@ void menu_connect_start(component *c, void *userdata) {
     menu_select(component_get_parent(c), local->cancel_button);
 
     // Set address
+#ifdef __PSP__
+    enet_address_set_host_ip(&address, addr);
+#else
     enet_address_set_host(&address, addr);
+#endif
     address.port = settings_get()->net.net_connect_port;
 
     log_info("Connecting to %s port %d", addr, address.port);
