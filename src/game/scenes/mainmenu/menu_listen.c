@@ -60,7 +60,7 @@ void menu_listen_tick(component *c) {
             enet_peer_send(event.peer, 0, packet);
             enet_host_flush(local->host);
 
-            log_debug("client connected!");
+            log_info("client connected!");
             controller *player1_ctrl, *player2_ctrl;
             game_player *p1 = game_state_get_player(gs, 0);
             game_player *p2 = game_state_get_player(gs, 1);

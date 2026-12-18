@@ -102,6 +102,7 @@ void menu_connect_start(component *c, void *userdata) {
     enet_address_set_host(&address, addr);
     address.port = settings_get()->net.net_connect_port;
 
+    log_info("Connecting to %s port %d", addr, address.port);
     ENetPeer *peer = enet_host_connect(local->host, &address, 3, 0);
     if(peer == NULL) {
         log_debug("Unable to connect to %s", addr);
@@ -174,7 +175,7 @@ void menu_connect_tick(component *c) {
             enet_peer_send(event.peer, 0, packet);
             enet_host_flush(local->host);
 
-            log_debug("connected to server!");
+            log_info("connected to server!");
             controller *player1_ctrl, *player2_ctrl;
             game_player *p1 = game_state_get_player(gs, 0);
             game_player *p2 = game_state_get_player(gs, 1);
