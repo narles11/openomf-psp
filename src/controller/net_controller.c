@@ -926,10 +926,9 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
                             int newrtt = udist(int_ticks, start);
                             if(!data->synchronized && udist(ticks, data->last_sync_report) >= 200) {
                                 data->last_sync_report = ticks;
-                                NET_SYNC_LOG("net sync: tick %" PRIu32 " guesses %d (hits %u misses %u) rtt %d diff %" PRIu32
-                                             " proposal %" PRIu32 "/%" PRIu32 " confirmed %d",
-                                             ticks, data->guesses, data->guess_hits, data->guess_misses, newrtt,
-                                             guess_diff, data->local_proposal, data->peer_proposal, data->confirmed);
+                                NET_SYNC_LOG("net sync: tick %u guesses %d hits %u misses %u rtt %d diff %u",
+                                             (unsigned)ticks, data->guesses, data->guess_hits, data->guess_misses,
+                                             newrtt, (unsigned)guess_diff);
                             }
                             if(data->guesses >= 10 &&
                                ((data->id == ROLE_SERVER && int_ticks % 37 == 0) ||
@@ -940,9 +939,8 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
                                 data->local_proposal = ticks + 100;
                                 uint32_t seed = time(NULL);
                                 random_seed(&ctrl->gs->rand, seed);
-                                NET_SYNC_LOG("proposing peer start game at their time %" PRIu32 ", my time %" PRIu32
-                                          ", seed %" PRIu32,
-                                          data->peer_proposal, data->local_proposal, seed);
+                                NET_SYNC_LOG("proposing start at peer tick %u, my tick %u",
+                                             (unsigned)data->peer_proposal, (unsigned)data->local_proposal);
                                 ENetPacket *start_packet;
                                 serial start_ser;
                                 serial_create(&start_ser);
@@ -1008,8 +1006,8 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
                         uint32_t local_proposal = serial_read_uint32(&ser);
                         uint32_t seed = serial_read_uint32(&ser);
                         if(peer_proposal + data->tick_offset > ticks && data->peer_proposal == 0) {
-                            NET_SYNC_LOG("got peer proposal to start @ %" PRIu32 " (currently %" PRIu32 "), seed %" PRIu32,
-                                      peer_proposal, ticks, seed);
+                            NET_SYNC_LOG("got peer proposal to start at %u, now %u", (unsigned)peer_proposal,
+                                         (unsigned)ticks);
                             data->local_proposal = peer_proposal;
                             data->peer_proposal = local_proposal;
                             data->confirmed = true;
@@ -1035,17 +1033,16 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
                             enet_host_flush(host);
                             serial_free(&start_ser);
                         } else {
-                            NET_SYNC_LOG("ignored peer proposal %" PRIu32 " at tick %" PRIu32 " (offset %d, ours %" PRIu32
-                                         ")",
-                                         peer_proposal, ticks, data->tick_offset, data->peer_proposal);
+                            NET_SYNC_LOG("ignored peer proposal %u at tick %u, ours %u", (unsigned)peer_proposal,
+                                         (unsigned)ticks, (unsigned)data->peer_proposal);
                         }
                     } break;
                     case EVENT_TYPE_CONFIRM_START: {
                         uint32_t peer_proposal = serial_read_uint32(&ser);
                         if(data->peer_proposal == peer_proposal) {
                             // peer has agreed to our proposal
-                            NET_SYNC_LOG("peer agreed to start at %" PRIu32 " (local %" PRIu32 "), currently %" PRIu32 "",
-                                      peer_proposal, data->local_proposal, ticks);
+                            NET_SYNC_LOG("peer agreed to start at %u, local %u, now %u", (unsigned)peer_proposal,
+                                         (unsigned)data->local_proposal, (unsigned)ticks);
                             data->confirmed = true;
                         }
                     } break;
