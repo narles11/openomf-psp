@@ -28,6 +28,10 @@ typedef struct {
     int target_count;
     uint16_t game_port;
     uint64_t last_send_ms;
+    // Introducing ourselves to the nearby addresses one by one (see lan_announce_sweep)
+    uint32_t sweep_own, sweep_lo, sweep_hi; // host byte order; sweep_hi == 0 when off
+    int sweep_k, sweep_sent;
+    uint64_t sweep_last_ms;
 } lan_announcer;
 
 typedef struct {
@@ -50,6 +54,11 @@ typedef struct {
 // `via_socket` is a socket to send from, normally the game's own; with
 // ENET_SOCKET_NULL the announcer makes its own.
 bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_target, ENetSocket via_socket);
+// A PSP Go host ignored a joining console until it had once looked that
+// console up itself. So send the announcement directly to the addresses near
+// our own (`own_ip`, in the network whose broadcast address is `broadcast_ip`),
+// a few a second, which makes this console look each of them up.
+void lan_announce_sweep(lan_announcer *a, const char *own_ip, const char *broadcast_ip);
 // Sends the announcement if a second has passed since the last one.
 void lan_announce_tick(lan_announcer *a);
 void lan_announce_stop(lan_announcer *a);

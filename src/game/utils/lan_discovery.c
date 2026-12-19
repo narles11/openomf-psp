@@ -96,9 +96,75 @@ bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_
     return true;
 }
 
+#define SWEEP_MAX 254
+#define SWEEP_INTERVAL_MS 50
+
+void lan_announce_sweep(lan_announcer *a, const char *own_ip, const char *broadcast_ip) {
+    ENetAddress own, bcast;
+    if(!own_ip || !broadcast_ip || enet_address_set_host_ip(&own, own_ip) != 0 ||
+       enet_address_set_host_ip(&bcast, broadcast_ip) != 0) {
+        return;
+    }
+    uint32_t o = ENET_NET_TO_HOST_32(own.host);
+    uint32_t b = ENET_NET_TO_HOST_32(bcast.host);
+    uint32_t hostmask = o ^ b;
+    if(b == 0xFFFFFFFF || (hostmask & (hostmask + 1)) != 0 || hostmask < 2) {
+        return; // not a usable network
+    }
+    a->sweep_own = o;
+    a->sweep_lo = (o & ~hostmask) + 1;
+    a->sweep_hi = b - 1;
+    a->sweep_k = 0;
+    a->sweep_sent = 0;
+    a->sweep_last_ms = 0;
+}
+
+static void sweep_step(lan_announcer *a, const ENetBuffer *buf) {
+    if(a->sweep_hi == 0) {
+        return;
+    }
+    uint64_t now = time_ms();
+    if(a->sweep_last_ms != 0 && now - a->sweep_last_ms < SWEEP_INTERVAL_MS) {
+        return;
+    }
+    a->sweep_last_ms = now;
+    // Nearest first: own+1, own-1, own+2, own-2, ...
+    for(int tries = 0; tries < 4; tries++) {
+        a->sweep_k++;
+        int64_t d = (a->sweep_k + 1) / 2;
+        int64_t target = (a->sweep_k & 1) ? (int64_t)a->sweep_own + d : (int64_t)a->sweep_own - d;
+        bool past_lo = (int64_t)a->sweep_own - d < (int64_t)a->sweep_lo;
+        bool past_hi = (int64_t)a->sweep_own + d > (int64_t)a->sweep_hi;
+        if((past_lo && past_hi) || a->sweep_sent >= SWEEP_MAX) {
+            log_info("LAN: introduced this console to %d nearby addresses", a->sweep_sent);
+            a->sweep_hi = 0;
+            return;
+        }
+        if(target < (int64_t)a->sweep_lo || target > (int64_t)a->sweep_hi) {
+            continue;
+        }
+        ENetAddress to;
+        to.host = ENET_HOST_TO_NET_32((uint32_t)target);
+        to.port = LAN_DISCOVERY_PORT;
+        enet_socket_send(a->socket, &to, buf, 1);
+        a->sweep_sent++;
+        return;
+    }
+}
+
 void lan_announce_tick(lan_announcer *a) {
     if(a->socket == ENET_SOCKET_NULL) {
         return;
+    }
+    {
+        unsigned char packet[PACKET_LEN];
+        memcpy(packet, MAGIC, MAGIC_LEN);
+        packet[MAGIC_LEN] = (unsigned char)(a->game_port >> 8);
+        packet[MAGIC_LEN + 1] = (unsigned char)(a->game_port & 0xFF);
+        ENetBuffer sbuf;
+        sbuf.data = packet;
+        sbuf.dataLength = sizeof(packet);
+        sweep_step(a, &sbuf);
     }
     // Read the discovery port: our own announcements come back here, and joining players' asks.
     for(int i = 0; a->probe != ENET_SOCKET_NULL && i < 16; i++) {
