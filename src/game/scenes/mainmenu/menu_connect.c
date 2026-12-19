@@ -95,9 +95,9 @@ void menu_connect_start(component *c, void *userdata) {
         return;
     }
     log_info("Connect pressed, address '%s'", addr);
-    // Stop listening for game announcements. Nothing reads them while connecting, and on a real
-    // PSP the unread messages pile up in the network library's small memory until it runs out.
-    lan_finder_stop(&local->finder);
+    // Keep asking for the game while connecting, even if it was typed in rather than found:
+    // a PSP Go host may not hear our connection until it has answered us once.
+    lan_finder_set_game_port(&local->finder, settings_get()->net.net_connect_port);
 #endif
 
     // Set up enet host
@@ -164,6 +164,7 @@ static void menu_connect_psp_find(component *menu, connect_menu_data *local) {
         return;
     }
     snprintf(local->found_ip, sizeof(local->found_ip), "%s", ip);
+    log_info("LAN: found a game at %s port %u", ip, port);
     textinput_set_text(local->addr_input, ip);
     char port_s[highest_port_digits + 1];
     snprintf(port_s, sizeof(port_s), "%u", port);
@@ -181,6 +182,11 @@ void menu_connect_tick(component *c) {
 #ifdef __PSP__
     if(!local->host) {
         menu_connect_psp_find(c, local);
+    } else if(!local->controllers_created) {
+        // connecting: keep the search socket read, and keep asking the host to answer
+        char ip[32];
+        uint16_t port;
+        lan_finder_poll(&local->finder, ip, sizeof(ip), &port);
     }
 #endif
     if(local->host) {
@@ -195,6 +201,9 @@ void menu_connect_tick(component *c) {
             enet_host_flush(local->host);
 
             log_info("connected to server!");
+#ifdef __PSP__
+            lan_finder_stop(&local->finder);
+#endif
             controller *player1_ctrl, *player2_ctrl;
             game_player *p1 = game_state_get_player(gs, 0);
             game_player *p2 = game_state_get_player(gs, 1);

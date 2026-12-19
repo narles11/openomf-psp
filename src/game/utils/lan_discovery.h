@@ -16,6 +16,7 @@
 
 typedef struct {
     ENetSocket socket;
+    bool owns_socket;
     ENetAddress targets[LAN_DISCOVERY_MAX_TARGETS];
     int target_count;
     uint16_t game_port;
@@ -34,7 +35,9 @@ typedef struct {
 // Starts announcing a game that accepts connections on `game_port`. It always
 // announces to 255.255.255.255; `extra_target` adds another address, such as
 // the network's own broadcast address ("192.168.1.255"), and may be NULL.
-bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_target);
+// `via_socket` is a socket to send from, normally the game's own; with
+// ENET_SOCKET_NULL the announcer makes its own.
+bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_target, ENetSocket via_socket);
 // Sends the announcement if a second has passed since the last one.
 void lan_announce_tick(lan_announcer *a);
 void lan_announce_stop(lan_announcer *a);
@@ -49,6 +52,8 @@ int ENET_CALLBACK lan_host_intercept(ENetHost *host, ENetEvent *event);
 // Starts listening for announcements. `extra_target` is as for
 // lan_announce_start, and is used for the asks.
 bool lan_finder_start(lan_finder *f, const char *extra_target);
+// Sets the game port to ask on, for a game that was typed in rather than found.
+void lan_finder_set_game_port(lan_finder *f, uint16_t game_port);
 // Reads waiting announcements. Returns true and fills in the host's address
 // and game port when one has arrived since the last call.
 bool lan_finder_poll(lan_finder *f, char *host_ip, size_t host_ip_len, uint16_t *game_port);

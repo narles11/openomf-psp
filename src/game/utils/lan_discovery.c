@@ -34,14 +34,22 @@ static int set_broadcast_targets(ENetAddress *targets, uint16_t port, const char
     return count;
 }
 
-bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_target) {
+bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_target, ENetSocket via_socket) {
     memset(a, 0, sizeof(*a));
-    a->socket = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
-    if(a->socket == ENET_SOCKET_NULL) {
-        log_warn("LAN: could not create the announcement socket");
-        return false;
+    if(via_socket != ENET_SOCKET_NULL) {
+        // Sending from the game's own socket means the console has sent something from the game port
+        // before anyone tries to connect to it.
+        a->socket = via_socket;
+        a->owns_socket = false;
+    } else {
+        a->socket = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
+        if(a->socket == ENET_SOCKET_NULL) {
+            log_warn("LAN: could not create the announcement socket");
+            return false;
+        }
+        a->owns_socket = true;
+        enet_socket_set_option(a->socket, ENET_SOCKOPT_NONBLOCK, 1);
     }
-    enet_socket_set_option(a->socket, ENET_SOCKOPT_NONBLOCK, 1);
     if(enet_socket_set_option(a->socket, ENET_SOCKOPT_BROADCAST, 1) < 0) {
         log_warn("LAN: could not allow broadcast on the announcement socket");
     }
@@ -77,14 +85,22 @@ void lan_announce_tick(lan_announcer *a) {
 }
 
 void lan_announce_stop(lan_announcer *a) {
-    if(a->socket != ENET_SOCKET_NULL) {
+    if(a->socket != ENET_SOCKET_NULL && a->owns_socket) {
         enet_socket_destroy(a->socket);
-        a->socket = ENET_SOCKET_NULL;
     }
+    a->socket = ENET_SOCKET_NULL;
 }
 
 int ENET_CALLBACK lan_host_intercept(ENetHost *host, ENetEvent *event) {
     (void)event;
+    // Log the first few packets of any kind, to see whether anything reaches the game port at all.
+    static int logged_packets = 0;
+    if(logged_packets < 5) {
+        logged_packets++;
+        char from[32] = "?";
+        enet_address_get_host_ip(&host->receivedAddress, from, sizeof(from));
+        log_info("LAN: game port received %u bytes from %s", (unsigned)host->receivedDataLength, from);
+    }
     if(host->receivedDataLength != ASK_LEN || memcmp(host->receivedData, ASK, ASK_LEN) != 0) {
         return 0; // not ours, let ENet handle it
     }
@@ -120,6 +136,13 @@ static void lan_finder_ask(lan_finder *f, bool now_please) {
         f->ask_targets[i].port = f->game_port;
         enet_socket_send(f->socket, &f->ask_targets[i], &buf, 1);
     }
+}
+
+void lan_finder_set_game_port(lan_finder *f, uint16_t game_port) {
+    if(f->game_port == 0) {
+        f->game_port = game_port;
+    }
+    lan_finder_ask(f, true);
 }
 
 bool lan_finder_start(lan_finder *f, const char *extra_target) {
