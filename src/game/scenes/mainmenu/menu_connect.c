@@ -91,7 +91,7 @@ void menu_connect_start(component *c, void *userdata) {
     ENetAddress check;
     if(enet_address_set_host_ip(&check, addr) != 0) {
         log_info("Not a valid address: '%s'", addr);
-        label_set_text(local->status_label, "ENTER AN ADDRESS LIKE 192.168.1.23");
+        label_set_text(local->status_label, "NOT A VALID ADDRESS");
         return;
     }
     log_info("Connect pressed, address '%s'", addr);
@@ -170,7 +170,7 @@ static void menu_connect_psp_find(component *menu, connect_menu_data *local) {
     snprintf(port_s, sizeof(port_s), "%u", port);
     textinput_set_text(local->port_input, port_s);
     char buf[64];
-    snprintf(buf, sizeof(buf), "FOUND A GAME AT %s", ip);
+    snprintf(buf, sizeof(buf), "FOUND A GAME: %s", ip);
     label_set_text(local->status_label, buf);
     menu_select(menu, local->connect_button);
 }
@@ -301,8 +301,9 @@ component *menu_connect_create(scene *s) {
             start_addr = own_net;
         }
     }
-    local->status_label = label_create("LOOKING FOR GAMES ON THIS NETWORK...");
+    local->status_label = label_create("LOOKING FOR GAMES...");
     label_set_text_horizontal_align(local->status_label, TEXT_ALIGN_CENTER);
+    label_set_font(local->status_label, FONT_SMALL);
     menu_attach(menu, local->status_label);
 #endif
     local->addr_input = textinput_create(40, "Enter an IP address or hostname you wish to connect to.", start_addr);

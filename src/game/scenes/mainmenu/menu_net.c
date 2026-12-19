@@ -141,6 +141,8 @@ component *menu_net_create(scene *s) {
     menu_attach(menu, local->wifi_selector);
     local->status_label = label_create("");
     label_set_text_horizontal_align(local->status_label, TEXT_ALIGN_CENTER);
+    // Small letters: an address or an error message in the big font is wider than the menu and runs into the buttons.
+    label_set_font(local->status_label, FONT_SMALL);
     menu_attach(menu, local->status_label);
 #else
     component *lobby = button_create("LOBBY", "Join the OpenOMF network lobby to challenge other players.", false,

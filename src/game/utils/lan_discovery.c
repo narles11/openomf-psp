@@ -96,12 +96,12 @@ bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_
     return true;
 }
 
-// Up to a /22 network (1022 addresses, common on mesh routers), nearest first, one address every 50 ms (the rate
-// tested on a PSP Go). The sweep repeats 30 seconds after each round, to catch a console that joins the network later.
-#define SWEEP_MAX 1022
+// The nearest 128 addresses (64 either side), one every 50 ms, once. Each address nobody answers leaves the console
+// waiting on a lookup, and going much further (a whole /22 network, about 1000 addresses) left a PSP Go unable to send
+// its own game packets for minutes. Home routers usually hand out addresses in order, so consoles are close together.
+#define SWEEP_MAX 128
 #define SWEEP_PER_STEP 1
 #define SWEEP_INTERVAL_MS 50
-#define SWEEP_REPEAT_MS 30000
 
 void lan_announce_sweep(lan_announcer *a, const char *own_ip, const char *broadcast_ip) {
     ENetAddress own, bcast;
@@ -129,7 +129,6 @@ void lan_announce_sweep(lan_announcer *a, const char *own_ip, const char *broadc
     a->sweep_k = 0;
     a->sweep_sent = 0;
     a->sweep_last_ms = 0;
-    a->sweep_done_ms = 0;
 }
 
 // Returns false once every address has been tried.
@@ -161,26 +160,14 @@ static void sweep_step(lan_announcer *a, const ENetBuffer *buf) {
         return;
     }
     uint64_t now = time_ms();
-    if(a->sweep_done_ms != 0) {
-        // finished a round: start the next one after a pause
-        if(now - a->sweep_done_ms < SWEEP_REPEAT_MS) {
-            return;
-        }
-        a->sweep_done_ms = 0;
-        a->sweep_k = 0;
-        a->sweep_sent = 0;
-    }
     if(a->sweep_last_ms != 0 && now - a->sweep_last_ms < SWEEP_INTERVAL_MS) {
         return;
     }
     a->sweep_last_ms = now;
     for(int i = 0; i < SWEEP_PER_STEP; i++) {
         if(!sweep_send_one(a, buf)) {
-            a->sweep_rounds++;
-            if(a->sweep_rounds <= 2) {
-                log_info("LAN: introduced this console to %d nearby addresses", a->sweep_sent);
-            }
-            a->sweep_done_ms = now;
+            log_info("LAN: introduced this console to %d nearby addresses", a->sweep_sent);
+            a->sweep_hi = 0;
             return;
         }
     }
