@@ -10,6 +10,7 @@
 #ifdef __PSP__
 #include "game/utils/lan_discovery.h"
 #include "platform/psp_wifi.h"
+#include <sys/socket.h>
 #endif
 #include "game/utils/settings.h"
 #include "utils/allocator.h"
@@ -224,6 +225,18 @@ component *menu_listen_create(scene *s) {
     enet_socket_set_option(local->host->socket, ENET_SOCKOPT_REUSEADDR, 1);
 #ifdef __PSP__
     local->host->intercept = lan_host_intercept;
+    {
+        // ENet asks for 256 KB send and receive buffers, more than the PSP's whole network memory.
+        // Ask for less, and log what the socket ends up with.
+        int rcv = 0, snd = 0;
+        socklen_t len = sizeof(rcv);
+        getsockopt(local->host->socket, SOL_SOCKET, SO_RCVBUF, &rcv, &len);
+        len = sizeof(snd);
+        getsockopt(local->host->socket, SOL_SOCKET, SO_SNDBUF, &snd, &len);
+        int r1 = enet_socket_set_option(local->host->socket, ENET_SOCKOPT_RCVBUF, 32 * 1024);
+        int r2 = enet_socket_set_option(local->host->socket, ENET_SOCKOPT_SNDBUF, 32 * 1024);
+        log_info("LAN: game socket buffers were %d/%d, set to 32 KB: %d %d", rcv, snd, r1, r2);
+    }
     enet_socket_set_option(local->host->socket, ENET_SOCKOPT_BROADCAST, 1);
     lan_announce_start(&local->lan, address.port, psp_wifi_broadcast_ip(), local->host->socket);
 #endif

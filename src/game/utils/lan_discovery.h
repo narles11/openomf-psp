@@ -17,6 +17,10 @@
 typedef struct {
     ENetSocket socket;
     bool owns_socket;
+    // Also listens on the discovery port, where joining players' asks arrive too, in case they do not
+    // reach the game socket. An ask is answered from the game socket.
+    ENetSocket probe;
+    int probe_logged;
     ENetAddress targets[LAN_DISCOVERY_MAX_TARGETS];
     int target_count;
     uint16_t game_port;
@@ -30,6 +34,7 @@ typedef struct {
     uint16_t game_port; // port of the last game seen, 0 for none yet
     uint64_t last_ask_ms;
     bool host_answered;
+    bool ask_failure_logged;
 } lan_finder;
 
 // Starts announcing a game that accepts connections on `game_port`. It always
