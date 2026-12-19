@@ -89,6 +89,10 @@ typedef struct {
     uint8_t last_peer_action;
     // the last menu (non-gameplay) action we sent to the peer
     int last_menu_action_sent;
+    // arena start: have we told the peer we're in the arena, has the peer told us, and since when are we waiting
+    bool arena_info_sent;
+    bool peer_arena_ready;
+    uint32_t arena_wait_start;
     SDL_RWops *trace_file;
     game_state *gs_bak;
     int winner;
@@ -322,12 +326,11 @@ void send_events(wtf *data, int delay) {
     enet_host_flush(host);
 }
 
-void send_game_information(wtf *data) {
+void send_game_information(wtf *data, game_state *gs) {
     serial ser;
     ENetPacket *packet;
     ENetPeer *peer = data->peer;
     ENetHost *host = data->host;
-    game_state *gs = data->gs_bak;
     game_player *player = game_state_get_player(gs, data->id);
 
     serial_create(&ser);
@@ -787,13 +790,36 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
         data->confirmed = false;
     }
 
-    if(data->gs_bak == NULL && data->disconnected == 0 && scene_is_arena(game_state_get_scene(ctrl->gs)) &&
-       game_state_find_object(ctrl->gs, game_player_get_har_obj_id(game_state_get_player(ctrl->gs, 1)))) {
+    bool arena_ready = data->gs_bak == NULL && data->disconnected == 0 &&
+                       scene_is_arena(game_state_get_scene(ctrl->gs)) &&
+                       game_state_find_object(ctrl->gs, game_player_get_har_obj_id(game_state_get_player(ctrl->gs, 1)));
+    if(arena_ready && !data->lobby && !data->peer_arena_ready) {
+        // Loading the arena takes a different time on each machine (on PSP up to two seconds). Starting the match
+        // right away puts the faster machine that far ahead, and the rollback then stutters for several seconds while
+        // the two catch up. So tell the peer we're here, and hold the arena at its start until the peer says the same.
+        if(!data->arena_info_sent) {
+            send_game_information(data, ctrl->gs);
+            data->arena_info_sent = true;
+            data->arena_wait_start = ticks;
+            NET_SYNC_LOG("in the arena, waiting for the peer");
+        }
+        if(udist(ticks, data->arena_wait_start) < 500) {
+            arena_reset(ctrl->gs->sc);
+            arena_ready = false;
+        } else {
+            NET_SYNC_LOG("peer did not report the arena, starting anyway");
+        }
+    }
+    if(arena_ready) {
         arena_reset(ctrl->gs->sc);
 
         data->gs_bak = omf_calloc(1, sizeof(game_state));
         game_state_clone(ctrl->gs, data->gs_bak);
-        send_game_information(data);
+        if(!data->arena_info_sent) {
+            send_game_information(data, data->gs_bak);
+            data->arena_info_sent = true;
+        }
+        NET_SYNC_LOG("match starts, waited %u ticks for the peer", (unsigned)udist(ticks, data->arena_wait_start));
         log_debug("cloned game state at arena tick %" PRIu32 " hash %" PRIu32,
                   data->gs_bak->tick - data->local_proposal, arena_state_hash(data->gs_bak));
         data->local_proposal = ticks; // reset the tick offset to the start of the match
@@ -806,6 +832,9 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
         data->last_action = ACT_NONE;
         data->last_peer_action = ACT_NONE;
         data->last_menu_action_sent = 0;
+        data->arena_info_sent = false;
+        data->peer_arena_ready = false;
+        data->arena_wait_start = 0;
         data->last_peer_input_tick = 0;
         data->synchronized = false;
         data->local_proposal = 0;
@@ -1054,9 +1083,10 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
                     } break;
                     case EVENT_TYPE_GAME_INFO: {
                         // cross-check the config with the peer
+                        data->peer_arena_ready = true;
                         uint8_t val = serial_read_int8(&ser);
                         game_player *player = game_state_get_player(ctrl->gs, abs(data->id - 1));
-                        if(data->gs_bak && ctrl->gs->this_id - SCENE_ARENA0 != val) {
+                        if(scene_is_arena(game_state_get_scene(ctrl->gs)) && ctrl->gs->this_id - SCENE_ARENA0 != val) {
                             log_error("Arena ID mismatch, we had %u they had %d", ctrl->gs->this_id - SCENE_ARENA0,
                                       val);
                             enet_peer_disconnect_later(data->peer, 0);
@@ -1248,6 +1278,9 @@ void controller_hook(controller *ctrl, int action) {
         if(data->synchronized && data->gs_bak) {
             insert_event(data, ctrl->gs->tick - data->local_proposal + NET_INPUT_DELAY /*+ (ctrl->rtt / 2)*/, action,
                          data->id);
+        } else if(scene_is_arena(game_state_get_scene(ctrl->gs))) {
+            // the match has not started yet (we may be waiting for the peer), so this input belongs to nobody
+            return;
         } else {
             // An idle controller reports ACT_STOP on every tick. Each of these is a reliable packet, and at 100 a
             // second they flood a slow link (PSP Wi-Fi): real presses queue up behind them and arrive many seconds
