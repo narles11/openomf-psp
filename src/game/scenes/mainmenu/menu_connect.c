@@ -101,11 +101,32 @@ void menu_connect_start(component *c, void *userdata) {
 #endif
 
     // Set up enet host
+#ifdef __PSP__
+    // Bound to a port of our own, with room for two connections: our own to the host, and the host's to us. On
+    // some networks only the host can reach the joining player, so we also ask the host to connect to us.
+    ENetAddress own;
+    own.host = ENET_HOST_ANY;
+    own.port = 0;
+    local->host = enet_host_create(&own, 2, 3, 0, 0);
+#else
     local->host = enet_host_create(NULL, 1, 3, 0, 0);
+#endif
     if(local->host == NULL) {
         log_info("Failed to initialize ENet client");
         return;
     }
+#ifdef __PSP__
+    {
+        ENetAddress bound;
+        enet_socket_set_option(local->host->socket, ENET_SOCKOPT_BROADCAST, 1);
+        if(enet_socket_get_address(local->host->socket, &bound) == 0) {
+            lan_finder_request_join(&local->finder, local->host->socket, bound.port, addr,
+                                    settings_get()->net.net_connect_port);
+        } else {
+            log_info("LAN: could not read our own game port");
+        }
+    }
+#endif
 
     // Disable connect button and address input field
     component_disable(local->connect_button, 1);
@@ -203,6 +224,13 @@ void menu_connect_tick(component *c) {
             log_info("connected to server!");
 #ifdef __PSP__
             lan_finder_stop(&local->finder);
+            // Whichever connection got through first is the one: drop the other attempt quietly.
+            for(size_t i = 0; i < local->host->peerCount; i++) {
+                ENetPeer *other = &local->host->peers[i];
+                if(other != event.peer && other->state != ENET_PEER_STATE_DISCONNECTED) {
+                    enet_peer_reset(other);
+                }
+            }
 #endif
             controller *player1_ctrl, *player2_ctrl;
             game_player *p1 = game_state_get_player(gs, 0);

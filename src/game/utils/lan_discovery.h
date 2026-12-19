@@ -22,16 +22,14 @@ typedef struct {
     ENetSocket probe;
     int probe_logged;
     // counts for the status log
-    unsigned sent, send_failed, probe_own, probe_asks, probe_other, game_packets, game_asks;
+    unsigned sent, send_failed, probe_own, probe_asks, probe_other, game_packets, game_asks, joins;
+    // the hosting ENetHost, which connects out to a player who asks to join
+    ENetHost *game_host;
     uint64_t last_status_ms;
     ENetAddress targets[LAN_DISCOVERY_MAX_TARGETS];
     int target_count;
     uint16_t game_port;
     uint64_t last_send_ms;
-    // Introducing ourselves to the nearby addresses one by one (see lan_announce_sweep)
-    uint32_t sweep_own, sweep_lo, sweep_hi; // host byte order; sweep_hi == 0 when off
-    int sweep_k, sweep_sent;
-    uint64_t sweep_last_ms;
 } lan_announcer;
 
 typedef struct {
@@ -46,6 +44,12 @@ typedef struct {
     uint64_t last_ask_ms;
     bool host_answered;
     bool ask_failure_logged;
+    // Asking the host to connect to us (see lan_finder_request_join); join_socket is ENET_SOCKET_NULL when off.
+    ENetSocket join_socket;
+    ENetAddress join_host;
+    uint16_t join_port, join_host_port;
+    uint64_t last_join_ms;
+    unsigned joins_sent, joins_failed;
 } lan_finder;
 
 // Starts announcing a game that accepts connections on `game_port`. It always
@@ -54,14 +58,12 @@ typedef struct {
 // `via_socket` is a socket to send from, normally the game's own; with
 // ENET_SOCKET_NULL the announcer makes its own.
 bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_target, ENetSocket via_socket);
-// A PSP Go host ignored a joining console until it had once looked that
-// console up itself. So send the announcement directly to the addresses near
-// our own (`own_ip`, in the network whose broadcast address is `broadcast_ip`),
-// 20 a second, which makes this console look each of them up.
-void lan_announce_sweep(lan_announcer *a, const char *own_ip, const char *broadcast_ip);
 // Sends the announcement if a second has passed since the last one.
 void lan_announce_tick(lan_announcer *a);
 void lan_announce_stop(lan_announcer *a);
+// Lets the announcer connect `host` (the hosting ENetHost) out to a player who asks to join. On some networks
+// (seen with a PSP Go host) a joining console's packets do not reach the host, while the host's reach the joiner.
+void lan_announce_set_game_host(lan_announcer *a, ENetHost *host);
 
 // Some consoles (seen on a PSP Go) do not receive a joining player's first
 // packets until they have sent something to that player themselves. So once a
@@ -80,6 +82,10 @@ void lan_finder_set_game_port(lan_finder *f, uint16_t game_port);
 // Reads waiting announcements. Returns true and fills in the host's address
 // and game port when one has arrived since the last call.
 bool lan_finder_poll(lan_finder *f, char *host_ip, size_t host_ip_len, uint16_t *game_port);
+// While connecting: keep asking the host at `host_ip` (game port `host_port`) to connect to us, at our ENetHost's
+// socket `game_socket`, port `own_game_port`. Sent from the game socket itself, to the whole network and to the host.
+void lan_finder_request_join(lan_finder *f, ENetSocket game_socket, uint16_t own_game_port, const char *host_ip,
+                             uint16_t host_port);
 void lan_finder_stop(lan_finder *f);
 
 #endif // LAN_DISCOVERY_H
