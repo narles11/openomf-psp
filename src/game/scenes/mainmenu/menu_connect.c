@@ -239,8 +239,14 @@ void menu_connect_tick(component *c) {
             break;
         }
 
-        if(!local->controllers_created && difftime(time(NULL), local->connect_start) > 5.0) {
-            log_debug("connection timed out");
+#ifdef __PSP__
+        // PSP Wi-Fi can be slow to answer, especially with WLAN power saving on.
+        const double connect_timeout = 10.0;
+#else
+        const double connect_timeout = 5.0;
+#endif
+        if(!local->controllers_created && difftime(time(NULL), local->connect_start) > connect_timeout) {
+            log_info("connection timed out");
             menu_connect_cancel(local->cancel_button, local->s);
         }
 
