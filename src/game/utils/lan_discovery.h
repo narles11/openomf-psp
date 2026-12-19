@@ -21,6 +21,9 @@ typedef struct {
     // reach the game socket. An ask is answered from the game socket.
     ENetSocket probe;
     int probe_logged;
+    // counts for the status log
+    unsigned sent, send_failed, probe_own, probe_asks, probe_other, game_packets, game_asks;
+    uint64_t last_status_ms;
     ENetAddress targets[LAN_DISCOVERY_MAX_TARGETS];
     int target_count;
     uint16_t game_port;
@@ -29,6 +32,10 @@ typedef struct {
 
 typedef struct {
     ENetSocket socket;
+    // asks are sent from a separate, unbound socket, the same kind that sends announcements
+    ENetSocket ask_socket;
+    unsigned asks_sent, asks_failed, asks_seen, answers, announcements, other;
+    uint64_t last_status_ms;
     ENetAddress ask_targets[LAN_DISCOVERY_MAX_TARGETS];
     int ask_target_count;
     uint16_t game_port; // port of the last game seen, 0 for none yet
@@ -53,6 +60,8 @@ void lan_announce_stop(lan_announcer *a);
 // host answers directly, which opens the way for the real connection.
 // Install this as the hosting ENetHost's `intercept` to answer those asks.
 int ENET_CALLBACK lan_host_intercept(ENetHost *host, ENetEvent *event);
+// The announcer whose counts lan_host_intercept adds to; may be NULL.
+void lan_host_intercept_set_announcer(lan_announcer *a);
 
 // Starts listening for announcements. `extra_target` is as for
 // lan_announce_start, and is used for the asks.

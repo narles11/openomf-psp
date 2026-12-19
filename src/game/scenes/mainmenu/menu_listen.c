@@ -146,6 +146,7 @@ component *menu_listen_create(scene *s) {
     local->s = s;
 #ifdef __PSP__
     local->lan.socket = ENET_SOCKET_NULL;
+    local->lan.probe = ENET_SOCKET_NULL;
 #endif
 
     // Form address (host)
@@ -239,6 +240,7 @@ component *menu_listen_create(scene *s) {
     }
     enet_socket_set_option(local->host->socket, ENET_SOCKOPT_BROADCAST, 1);
     lan_announce_start(&local->lan, address.port, psp_wifi_broadcast_ip(), local->host->socket);
+    lan_host_intercept_set_announcer(&local->lan);
 #endif
 
     // Create the menu
