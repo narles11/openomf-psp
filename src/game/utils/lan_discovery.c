@@ -96,10 +96,10 @@ bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_
     return true;
 }
 
-// The nearest 128 addresses (64 either side), one every 50 ms, once. Each address nobody answers leaves the console
-// waiting on a lookup, and going much further (a whole /22 network, about 1000 addresses) left a PSP Go unable to send
-// its own game packets for minutes. Home routers usually hand out addresses in order, so consoles are close together.
-#define SWEEP_MAX 128
+// The nearest 254 addresses (a whole typical home network), one every 50 ms, once. Each address nobody answers
+// leaves the console waiting on a lookup, and going much further (a whole /22 network, about 1000 addresses) left a
+// PSP Go unable to send its own game packets for minutes.
+#define SWEEP_MAX 254
 #define SWEEP_PER_STEP 1
 #define SWEEP_INTERVAL_MS 50
 
