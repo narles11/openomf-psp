@@ -258,12 +258,17 @@ component *menu_listen_create(scene *s) {
 #ifdef __PSP__
     // Show this console's address, which the other player can enter if their console does not find this game.
     if(psp_wifi_ip()[0]) {
-        snprintf(buf, sizeof(buf), "Waiting for a player to join %s port %d.", psp_wifi_ip(), address.port);
+        snprintf(buf, sizeof(buf), "WAITING FOR A PLAYER\n\n%s PORT %d", psp_wifi_ip(), address.port);
     }
 #endif
     component *waiting_label = label_create(buf);
     component_set_size_hints(waiting_label, 151, -1);
     label_set_text_horizontal_align(waiting_label, TEXT_ALIGN_CENTER);
+#ifdef __PSP__
+    // Small letters, so the address fits on one line and the lines do not run into each other.
+    label_set_font(waiting_label, FONT_SMALL);
+    component_set_size_hints(waiting_label, -1, -1);
+#endif
     menu_attach(menu, waiting_label);
     menu_attach(menu, filler_create());
     local->cancel_button =
