@@ -278,7 +278,7 @@ component *menu_connect_create(scene *s) {
     const char *start_addr = settings_get()->net.net_connect_ip;
 #ifdef __PSP__
     local->finder.socket = ENET_SOCKET_NULL;
-    lan_finder_start(&local->finder);
+    lan_finder_start(&local->finder, psp_wifi_broadcast_ip());
     // With no address saved yet, start from this console's own network (like "192.168.1."),
     // so only the last number needs entering with the buttons.
     char own_net[20] = "";

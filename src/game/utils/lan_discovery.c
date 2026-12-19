@@ -11,6 +11,29 @@ static const char MAGIC[] = "OMF2097LAN1";
 #define PACKET_LEN (MAGIC_LEN + 2)
 #define ANNOUNCE_INTERVAL_MS 1000
 
+// A joining player asking the host to answer, and the host's answer.
+static const char ASK[] = "OMF2097ASK1";
+static const char ANSWER[] = "OMF2097HEY1";
+#define ASK_LEN (sizeof(ASK) - 1)
+#define ANSWER_LEN (sizeof(ANSWER) - 1)
+
+// Fills in the broadcast targets: 255.255.255.255 and, if given, `extra_target`.
+static int set_broadcast_targets(ENetAddress *targets, uint16_t port, const char *extra_target) {
+    int count = 0;
+    targets[count].host = ENET_HOST_BROADCAST;
+    targets[count].port = port;
+    count++;
+    if(extra_target && extra_target[0] && strcmp(extra_target, "255.255.255.255") != 0) {
+        if(enet_address_set_host_ip(&targets[count], extra_target) == 0) {
+            targets[count].port = port;
+            count++;
+        } else {
+            log_warn("LAN: ignoring bad broadcast address %s", extra_target);
+        }
+    }
+    return count;
+}
+
 bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_target) {
     memset(a, 0, sizeof(*a));
     a->socket = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
@@ -23,18 +46,7 @@ bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_
         log_warn("LAN: could not allow broadcast on the announcement socket");
     }
     a->game_port = game_port;
-    a->targets[0].host = ENET_HOST_BROADCAST;
-    a->targets[0].port = LAN_DISCOVERY_PORT;
-    a->target_count = 1;
-    if(extra_target && extra_target[0] && strcmp(extra_target, "255.255.255.255") != 0) {
-        ENetAddress *t = &a->targets[a->target_count];
-        if(enet_address_set_host_ip(t, extra_target) == 0) {
-            t->port = LAN_DISCOVERY_PORT;
-            a->target_count++;
-        } else {
-            log_warn("LAN: ignoring bad announcement address %s", extra_target);
-        }
-    }
+    a->target_count = set_broadcast_targets(a->targets, LAN_DISCOVERY_PORT, extra_target);
     log_info("LAN: announcing game port %u", game_port);
     lan_announce_tick(a);
     return true;
@@ -71,7 +83,48 @@ void lan_announce_stop(lan_announcer *a) {
     }
 }
 
-bool lan_finder_start(lan_finder *f) {
+int ENET_CALLBACK lan_host_intercept(ENetHost *host, ENetEvent *event) {
+    (void)event;
+    if(host->receivedDataLength != ASK_LEN || memcmp(host->receivedData, ASK, ASK_LEN) != 0) {
+        return 0; // not ours, let ENet handle it
+    }
+    ENetBuffer buf;
+    buf.data = (void *)ANSWER;
+    buf.dataLength = ANSWER_LEN;
+    enet_socket_send(host->socket, &host->receivedAddress, &buf, 1);
+
+    // Log each asking player once, not every second.
+    static enet_uint32 last_logged_host = 0;
+    if(host->receivedAddress.host != last_logged_host) {
+        last_logged_host = host->receivedAddress.host;
+        char ip[32] = "?";
+        enet_address_get_host_ip(&host->receivedAddress, ip, sizeof(ip));
+        log_info("LAN: answered a player looking for games at %s", ip);
+    }
+    return 1;
+}
+
+static void lan_finder_ask(lan_finder *f, bool now_please) {
+    if(f->game_port == 0 || f->socket == ENET_SOCKET_NULL) {
+        return;
+    }
+    uint64_t now = time_ms();
+    if(!now_please && f->last_ask_ms != 0 && now - f->last_ask_ms < ANNOUNCE_INTERVAL_MS) {
+        return;
+    }
+    f->last_ask_ms = now;
+    ENetBuffer buf;
+    buf.data = (void *)ASK;
+    buf.dataLength = ASK_LEN;
+    for(int i = 0; i < f->ask_target_count; i++) {
+        f->ask_targets[i].port = f->game_port;
+        enet_socket_send(f->socket, &f->ask_targets[i], &buf, 1);
+    }
+}
+
+bool lan_finder_start(lan_finder *f, const char *extra_target) {
+    memset(f, 0, sizeof(*f));
+    f->ask_target_count = set_broadcast_targets(f->ask_targets, 0, extra_target);
     f->socket = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
     if(f->socket == ENET_SOCKET_NULL) {
         log_warn("LAN: could not create the search socket");
@@ -112,6 +165,15 @@ bool lan_finder_poll(lan_finder *f, char *host_ip, size_t host_ip_len, uint16_t 
         if(len <= 0) {
             break;
         }
+        if(len == (int)ANSWER_LEN && memcmp(packet, ANSWER, ANSWER_LEN) == 0) {
+            if(!f->host_answered) {
+                f->host_answered = true;
+                char ip[32] = "?";
+                enet_address_get_host_ip(&from, ip, sizeof(ip));
+                log_info("LAN: the game at %s answered", ip);
+            }
+            continue;
+        }
         if(len != (int)PACKET_LEN || memcmp(packet, MAGIC, MAGIC_LEN) != 0) {
             continue;
         }
@@ -120,12 +182,16 @@ bool lan_finder_poll(lan_finder *f, char *host_ip, size_t host_ip_len, uint16_t 
             continue;
         }
         *game_port = port;
+        f->game_port = port;
         found = true;
     }
+    lan_finder_ask(f, false);
     return found;
 }
 
 void lan_finder_stop(lan_finder *f) {
+    // one last ask, so the host has just answered when the connection starts
+    lan_finder_ask(f, true);
     if(f->socket != ENET_SOCKET_NULL) {
         enet_socket_destroy(f->socket);
         f->socket = ENET_SOCKET_NULL;

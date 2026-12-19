@@ -24,6 +24,11 @@ typedef struct {
 
 typedef struct {
     ENetSocket socket;
+    ENetAddress ask_targets[LAN_DISCOVERY_MAX_TARGETS];
+    int ask_target_count;
+    uint16_t game_port; // port of the last game seen, 0 for none yet
+    uint64_t last_ask_ms;
+    bool host_answered;
 } lan_finder;
 
 // Starts announcing a game that accepts connections on `game_port`. It always
@@ -34,8 +39,16 @@ bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_
 void lan_announce_tick(lan_announcer *a);
 void lan_announce_stop(lan_announcer *a);
 
-// Starts listening for announcements.
-bool lan_finder_start(lan_finder *f);
+// Some consoles (seen on a PSP Go) do not receive a joining player's first
+// packets until they have sent something to that player themselves. So once a
+// game is seen, the finder asks for it by broadcast once a second, and the
+// host answers directly, which opens the way for the real connection.
+// Install this as the hosting ENetHost's `intercept` to answer those asks.
+int ENET_CALLBACK lan_host_intercept(ENetHost *host, ENetEvent *event);
+
+// Starts listening for announcements. `extra_target` is as for
+// lan_announce_start, and is used for the asks.
+bool lan_finder_start(lan_finder *f, const char *extra_target);
 // Reads waiting announcements. Returns true and fills in the host's address
 // and game port when one has arrived since the last call.
 bool lan_finder_poll(lan_finder *f, char *host_ip, size_t host_ip_len, uint16_t *game_port);

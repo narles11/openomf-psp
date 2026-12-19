@@ -223,6 +223,7 @@ component *menu_listen_create(scene *s) {
     }
     enet_socket_set_option(local->host->socket, ENET_SOCKOPT_REUSEADDR, 1);
 #ifdef __PSP__
+    local->host->intercept = lan_host_intercept;
     lan_announce_start(&local->lan, address.port, psp_wifi_broadcast_ip());
 #endif
 
