@@ -96,12 +96,12 @@ bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_
     return true;
 }
 
-// The nearest 254 addresses (a whole typical home network), one every 50 ms, once. Each address nobody answers
-// leaves the console waiting on a lookup, and going much further (a whole /22 network, about 1000 addresses) left a
-// PSP Go unable to send its own game packets for minutes.
-#define SWEEP_MAX 254
+// The nearest 64 addresses (32 either side), one every 100 ms, once. Each address nobody answers leaves the console
+// with an unanswered lookup, and a PSP Go stops sending and receiving altogether once a few hundred have piled up:
+// 254 addresses at 20 a second broke it about 15 seconds after hosting started.
+#define SWEEP_MAX 64
 #define SWEEP_PER_STEP 1
-#define SWEEP_INTERVAL_MS 50
+#define SWEEP_INTERVAL_MS 100
 
 void lan_announce_sweep(lan_announcer *a, const char *own_ip, const char *broadcast_ip) {
     ENetAddress own, bcast;
