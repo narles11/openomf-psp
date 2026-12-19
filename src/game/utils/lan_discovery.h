@@ -32,6 +32,8 @@ typedef struct {
     uint32_t sweep_own, sweep_lo, sweep_hi; // host byte order; sweep_hi == 0 when off
     int sweep_k, sweep_sent;
     uint64_t sweep_last_ms;
+    uint64_t sweep_done_ms; // when the last round finished, 0 while one is running
+    unsigned sweep_rounds;
 } lan_announcer;
 
 typedef struct {
@@ -57,7 +59,7 @@ bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_
 // A PSP Go host ignored a joining console until it had once looked that
 // console up itself. So send the announcement directly to the addresses near
 // our own (`own_ip`, in the network whose broadcast address is `broadcast_ip`),
-// a few a second, which makes this console look each of them up.
+// 20 a second and again every so often, which makes this console look each of them up.
 void lan_announce_sweep(lan_announcer *a, const char *own_ip, const char *broadcast_ip);
 // Sends the announcement if a second has passed since the last one.
 void lan_announce_tick(lan_announcer *a);

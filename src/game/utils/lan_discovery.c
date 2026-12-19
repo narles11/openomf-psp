@@ -96,8 +96,12 @@ bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_
     return true;
 }
 
-#define SWEEP_MAX 254
+// Up to a /22 network (1022 addresses, common on mesh routers), nearest first, one address every 50 ms (the rate
+// tested on a PSP Go). The sweep repeats 30 seconds after each round, to catch a console that joins the network later.
+#define SWEEP_MAX 1022
+#define SWEEP_PER_STEP 1
 #define SWEEP_INTERVAL_MS 50
+#define SWEEP_REPEAT_MS 30000
 
 void lan_announce_sweep(lan_announcer *a, const char *own_ip, const char *broadcast_ip) {
     ENetAddress own, bcast;
@@ -125,28 +129,20 @@ void lan_announce_sweep(lan_announcer *a, const char *own_ip, const char *broadc
     a->sweep_k = 0;
     a->sweep_sent = 0;
     a->sweep_last_ms = 0;
+    a->sweep_done_ms = 0;
 }
 
-static void sweep_step(lan_announcer *a, const ENetBuffer *buf) {
-    if(a->sweep_hi == 0) {
-        return;
-    }
-    uint64_t now = time_ms();
-    if(a->sweep_last_ms != 0 && now - a->sweep_last_ms < SWEEP_INTERVAL_MS) {
-        return;
-    }
-    a->sweep_last_ms = now;
+// Returns false once every address has been tried.
+static bool sweep_send_one(lan_announcer *a, const ENetBuffer *buf) {
     // Nearest first: own+1, own-1, own+2, own-2, ...
-    for(int tries = 0; tries < 4; tries++) {
+    for(;;) {
         a->sweep_k++;
         int64_t d = (a->sweep_k + 1) / 2;
         int64_t target = (a->sweep_k & 1) ? (int64_t)a->sweep_own + d : (int64_t)a->sweep_own - d;
         bool past_lo = (int64_t)a->sweep_own - d < (int64_t)a->sweep_lo;
         bool past_hi = (int64_t)a->sweep_own + d > (int64_t)a->sweep_hi;
         if((past_lo && past_hi) || a->sweep_sent >= SWEEP_MAX) {
-            log_info("LAN: introduced this console to %d nearby addresses", a->sweep_sent);
-            a->sweep_hi = 0;
-            return;
+            return false;
         }
         if(target < (int64_t)a->sweep_lo || target > (int64_t)a->sweep_hi) {
             continue;
@@ -156,7 +152,37 @@ static void sweep_step(lan_announcer *a, const ENetBuffer *buf) {
         to.port = LAN_DISCOVERY_PORT;
         enet_socket_send(a->socket, &to, buf, 1);
         a->sweep_sent++;
+        return true;
+    }
+}
+
+static void sweep_step(lan_announcer *a, const ENetBuffer *buf) {
+    if(a->sweep_hi == 0) {
         return;
+    }
+    uint64_t now = time_ms();
+    if(a->sweep_done_ms != 0) {
+        // finished a round: start the next one after a pause
+        if(now - a->sweep_done_ms < SWEEP_REPEAT_MS) {
+            return;
+        }
+        a->sweep_done_ms = 0;
+        a->sweep_k = 0;
+        a->sweep_sent = 0;
+    }
+    if(a->sweep_last_ms != 0 && now - a->sweep_last_ms < SWEEP_INTERVAL_MS) {
+        return;
+    }
+    a->sweep_last_ms = now;
+    for(int i = 0; i < SWEEP_PER_STEP; i++) {
+        if(!sweep_send_one(a, buf)) {
+            a->sweep_rounds++;
+            if(a->sweep_rounds <= 2) {
+                log_info("LAN: introduced this console to %d nearby addresses", a->sweep_sent);
+            }
+            a->sweep_done_ms = now;
+            return;
+        }
     }
 }
 
