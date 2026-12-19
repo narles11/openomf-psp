@@ -18,6 +18,19 @@
 #include "utils/log.h"
 #include "utils/miscmath.h"
 
+// On PSP the heartbeat round trip over Wi-Fi jitters by several ticks, both
+// from the radio and because ticks run in batches of 2-3 per rendered frame.
+// The desktop tolerance of 1 tick almost never holds there, so the two
+// consoles never agree to start. Loosen it, and log the start handshake at
+// INFO level so it shows in the log file.
+#ifdef __PSP__
+#define NET_GUESS_TOLERANCE 8
+#define NET_SYNC_LOG log_info
+#else
+#define NET_GUESS_TOLERANCE 2
+#define NET_SYNC_LOG log_debug
+#endif
+
 typedef struct {
     ENetHost *host;
     ENetPeer *peer;
@@ -37,6 +50,10 @@ typedef struct {
     bool synchronized;
     // how many times we've tried to guess the peer's tick
     int guesses;
+    // pre-start statistics, only used for logging
+    unsigned guess_hits;
+    unsigned guess_misses;
+    uint32_t last_sync_report;
     // how many ticks we've told the peer to adjust to align our clocks
     uint32_t peer_proposal;
     // how many ticks we're offsetting the local ticks by to align our clocks
@@ -70,6 +87,12 @@ typedef struct {
     uint32_t last_peer_input_tick;
     // the last action the peer took
     uint8_t last_peer_action;
+    // the last menu (non-gameplay) action we sent to the peer
+    int last_menu_action_sent;
+    // arena start: have we told the peer we're in the arena, has the peer told us, and since when are we waiting
+    bool arena_info_sent;
+    bool peer_arena_ready;
+    uint32_t arena_wait_start;
     SDL_RWops *trace_file;
     game_state *gs_bak;
     int winner;
@@ -303,12 +326,11 @@ void send_events(wtf *data, int delay) {
     enet_host_flush(host);
 }
 
-void send_game_information(wtf *data) {
+void send_game_information(wtf *data, game_state *gs) {
     serial ser;
     ENetPacket *packet;
     ENetPeer *peer = data->peer;
     ENetHost *host = data->host;
-    game_state *gs = data->gs_bak;
     game_player *player = game_state_get_player(gs, data->id);
 
     serial_create(&ser);
@@ -751,29 +773,53 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
 
     if(ticks == data->local_proposal && !data->synchronized) {
         if(data->confirmed) {
-            log_debug("time to start match: %" PRIu32, ticks);
+            NET_SYNC_LOG("time to start match: %" PRIu32, ticks);
             data->synchronized = true;
         } else {
             // proposal expired
+            NET_SYNC_LOG("start proposal %" PRIu32 " expired without confirmation", ticks);
             data->local_proposal = 0;
             data->peer_proposal = 0;
         }
     }
 
     if(data->local_proposal && ticks > data->local_proposal && !data->synchronized) {
-        log_debug("missed synchronize tick %" PRIu32 " -- @ %" PRIu32, data->local_proposal, ticks);
+        NET_SYNC_LOG("missed synchronize tick %" PRIu32 " -- @ %" PRIu32, data->local_proposal, ticks);
         data->local_proposal = 0;
         data->peer_proposal = 0;
         data->confirmed = false;
     }
 
-    if(data->gs_bak == NULL && data->disconnected == 0 && scene_is_arena(game_state_get_scene(ctrl->gs)) &&
-       game_state_find_object(ctrl->gs, game_player_get_har_obj_id(game_state_get_player(ctrl->gs, 1)))) {
+    bool arena_ready = data->gs_bak == NULL && data->disconnected == 0 &&
+                       scene_is_arena(game_state_get_scene(ctrl->gs)) &&
+                       game_state_find_object(ctrl->gs, game_player_get_har_obj_id(game_state_get_player(ctrl->gs, 1)));
+    if(arena_ready && !data->lobby && !data->peer_arena_ready) {
+        // Loading the arena takes a different time on each machine (on PSP up to two seconds). Starting the match
+        // right away puts the faster machine that far ahead, and the rollback then stutters for several seconds while
+        // the two catch up. So tell the peer we're here, and hold the arena at its start until the peer says the same.
+        if(!data->arena_info_sent) {
+            send_game_information(data, ctrl->gs);
+            data->arena_info_sent = true;
+            data->arena_wait_start = ticks;
+            NET_SYNC_LOG("in the arena, waiting for the peer");
+        }
+        if(udist(ticks, data->arena_wait_start) < 500) {
+            arena_reset(ctrl->gs->sc);
+            arena_ready = false;
+        } else {
+            NET_SYNC_LOG("peer did not report the arena, starting anyway");
+        }
+    }
+    if(arena_ready) {
         arena_reset(ctrl->gs->sc);
 
         data->gs_bak = omf_calloc(1, sizeof(game_state));
         game_state_clone(ctrl->gs, data->gs_bak);
-        send_game_information(data);
+        if(!data->arena_info_sent) {
+            send_game_information(data, data->gs_bak);
+            data->arena_info_sent = true;
+        }
+        NET_SYNC_LOG("match starts, waited %u ticks for the peer", (unsigned)udist(ticks, data->arena_wait_start));
         log_debug("cloned game state at arena tick %" PRIu32 " hash %" PRIu32,
                   data->gs_bak->tick - data->local_proposal, arena_state_hash(data->gs_bak));
         data->local_proposal = ticks; // reset the tick offset to the start of the match
@@ -785,6 +831,10 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
         omf_free(data->gs_bak);
         data->last_action = ACT_NONE;
         data->last_peer_action = ACT_NONE;
+        data->last_menu_action_sent = 0;
+        data->arena_info_sent = false;
+        data->peer_arena_ready = false;
+        data->arena_wait_start = 0;
         data->last_peer_input_tick = 0;
         data->synchronized = false;
         data->local_proposal = 0;
@@ -852,6 +902,9 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
                                         insert_event(data, remote_tick, action, abs(data->id - 1));
                                     }
                                 } else {
+                                    if(action != ACT_STOP) {
+                                        NET_SYNC_LOG("received menu action %d", action);
+                                    }
                                     if(action == ACT_ESC) {
                                         ctrl->gs->menu_ctrl->queued = action;
                                     } else {
@@ -890,17 +943,28 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
                             uint32_t peerticks = serial_read_int32(&ser);
                             uint32_t peerguess = serial_read_int32(&ser);
 
-                            if(udist(peerguess, int_ticks) < 2) {
+                            uint32_t guess_diff = udist(peerguess, int_ticks);
+                            if(guess_diff < NET_GUESS_TOLERANCE) {
                                 data->guesses++;
+                                data->guess_hits++;
                             } else {
+                                data->guess_misses++;
                                 if(!data->synchronized) {
                                     log_debug("peer %d @ %" PRIu32 " guessed our ticks INcorrectly! %" PRIu32
                                               " %" PRIu32 " %" PRIu32 ", actually  %" PRIu32,
                                               id, peerticks, start, peerguess, peerguess - start, int_ticks - start);
                                 }
+#ifndef __PSP__
                                 data->guesses--;
+#endif
                             }
                             int newrtt = udist(int_ticks, start);
+                            if(!data->synchronized && udist(ticks, data->last_sync_report) >= 200) {
+                                data->last_sync_report = ticks;
+                                NET_SYNC_LOG("net sync: tick %u guesses %d hits %u misses %u rtt %d diff %u",
+                                             (unsigned)ticks, data->guesses, data->guess_hits, data->guess_misses,
+                                             newrtt, (unsigned)guess_diff);
+                            }
                             if(data->guesses >= 10 &&
                                ((data->id == ROLE_SERVER && int_ticks % 37 == 0) ||
                                 (data->id == ROLE_CLIENT && int_ticks % 73 == 0)) &&
@@ -910,9 +974,8 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
                                 data->local_proposal = ticks + 100;
                                 uint32_t seed = time(NULL);
                                 random_seed(&ctrl->gs->rand, seed);
-                                log_debug("proposing peer start game at their time %" PRIu32 ", my time %" PRIu32
-                                          ", seed %" PRIu32,
-                                          data->peer_proposal, data->local_proposal, seed);
+                                NET_SYNC_LOG("proposing start at peer tick %u, my tick %u",
+                                             (unsigned)data->peer_proposal, (unsigned)data->local_proposal);
                                 ENetPacket *start_packet;
                                 serial start_ser;
                                 serial_create(&start_ser);
@@ -978,8 +1041,8 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
                         uint32_t local_proposal = serial_read_uint32(&ser);
                         uint32_t seed = serial_read_uint32(&ser);
                         if(peer_proposal + data->tick_offset > ticks && data->peer_proposal == 0) {
-                            log_debug("got peer proposal to start @ %" PRIu32 " (currently %" PRIu32 "), seed %" PRIu32,
-                                      peer_proposal, ticks, seed);
+                            NET_SYNC_LOG("got peer proposal to start at %u, now %u", (unsigned)peer_proposal,
+                                         (unsigned)ticks);
                             data->local_proposal = peer_proposal;
                             data->peer_proposal = local_proposal;
                             data->confirmed = true;
@@ -1004,22 +1067,26 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
                             }
                             enet_host_flush(host);
                             serial_free(&start_ser);
+                        } else {
+                            NET_SYNC_LOG("ignored peer proposal %u at tick %u, ours %u", (unsigned)peer_proposal,
+                                         (unsigned)ticks, (unsigned)data->peer_proposal);
                         }
                     } break;
                     case EVENT_TYPE_CONFIRM_START: {
                         uint32_t peer_proposal = serial_read_uint32(&ser);
                         if(data->peer_proposal == peer_proposal) {
                             // peer has agreed to our proposal
-                            log_debug("peer agreed to start at %" PRIu32 " (local %" PRIu32 "), currently %" PRIu32 "",
-                                      peer_proposal, data->local_proposal, ticks);
+                            NET_SYNC_LOG("peer agreed to start at %u, local %u, now %u", (unsigned)peer_proposal,
+                                         (unsigned)data->local_proposal, (unsigned)ticks);
                             data->confirmed = true;
                         }
                     } break;
                     case EVENT_TYPE_GAME_INFO: {
                         // cross-check the config with the peer
+                        data->peer_arena_ready = true;
                         uint8_t val = serial_read_int8(&ser);
                         game_player *player = game_state_get_player(ctrl->gs, abs(data->id - 1));
-                        if(data->gs_bak && ctrl->gs->this_id - SCENE_ARENA0 != val) {
+                        if(scene_is_arena(game_state_get_scene(ctrl->gs)) && ctrl->gs->this_id - SCENE_ARENA0 != val) {
                             log_error("Arena ID mismatch, we had %u they had %d", ctrl->gs->this_id - SCENE_ARENA0,
                                       val);
                             enet_peer_disconnect_later(data->peer, 0);
@@ -1211,7 +1278,20 @@ void controller_hook(controller *ctrl, int action) {
         if(data->synchronized && data->gs_bak) {
             insert_event(data, ctrl->gs->tick - data->local_proposal + NET_INPUT_DELAY /*+ (ctrl->rtt / 2)*/, action,
                          data->id);
+        } else if(scene_is_arena(game_state_get_scene(ctrl->gs))) {
+            // the match has not started yet (we may be waiting for the peer), so this input belongs to nobody
+            return;
         } else {
+            // An idle controller reports ACT_STOP on every tick. Each of these is a reliable packet, and at 100 a
+            // second they flood a slow link (PSP Wi-Fi): real presses queue up behind them and arrive many seconds
+            // late, or never. Send a STOP only once after a real action.
+            if(action == ACT_STOP && data->last_menu_action_sent == ACT_STOP) {
+                return;
+            }
+            data->last_menu_action_sent = action;
+            if(action != ACT_STOP) {
+                NET_SYNC_LOG("sending menu action %d", action);
+            }
             serial ser;
             ENetPacket *packet;
             serial_create(&ser);

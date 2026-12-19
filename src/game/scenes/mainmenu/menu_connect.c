@@ -11,6 +11,11 @@
 #include "utils/allocator.h"
 #include "utils/c_string_util.h"
 #include "utils/log.h"
+#ifdef __PSP__
+#include "game/utils/lan_discovery.h"
+#include "platform/psp_wifi.h"
+#include <string.h>
+#endif
 
 typedef struct {
     time_t connect_start;
@@ -20,6 +25,11 @@ typedef struct {
     component *port_input;
     component *connect_button;
     component *cancel_button;
+#ifdef __PSP__
+    lan_finder finder; // listens for games announced on the same network
+    component *status_label;
+    char found_ip[32];
+#endif
     scene *s;
 } connect_menu_data;
 
@@ -44,6 +54,9 @@ void menu_connect_free(component *c) {
     }
     local->controllers_created = 0;
     local->host = NULL;
+#ifdef __PSP__
+    lan_finder_stop(&local->finder);
+#endif
     omf_free(local);
     menu_set_userdata(c, local);
 }
@@ -72,12 +85,48 @@ void menu_connect_start(component *c, void *userdata) {
         }
     }
 
-    // Set up enet host
-    local->host = enet_host_create(NULL, 1, 3, 0, 0);
-    if(local->host == NULL) {
-        log_debug("Failed to initialize ENet client");
+#ifdef __PSP__
+    // Only accept a numeric address like 192.168.1.23. Anything else would go to the PSP's
+    // name lookup, which waits for a name server and can freeze the game on a home network.
+    ENetAddress check;
+    if(enet_address_set_host_ip(&check, addr) != 0) {
+        log_info("Not a valid address: '%s'", addr);
+        label_set_text(local->status_label, "NOT A VALID ADDRESS");
         return;
     }
+    log_info("Connect pressed, address '%s'", addr);
+    // Keep asking for the game while connecting, even if it was typed in rather than found:
+    // a PSP Go host may not hear our connection until it has answered us once.
+    lan_finder_set_game_port(&local->finder, settings_get()->net.net_connect_port);
+#endif
+
+    // Set up enet host
+#ifdef __PSP__
+    // Bound to a port of our own, with room for two connections: our own to the host, and the host's to us. On
+    // some networks only the host can reach the joining player, so we also ask the host to connect to us.
+    ENetAddress own;
+    own.host = ENET_HOST_ANY;
+    own.port = 0;
+    local->host = enet_host_create(&own, 2, 3, 0, 0);
+#else
+    local->host = enet_host_create(NULL, 1, 3, 0, 0);
+#endif
+    if(local->host == NULL) {
+        log_info("Failed to initialize ENet client");
+        return;
+    }
+#ifdef __PSP__
+    {
+        ENetAddress bound;
+        enet_socket_set_option(local->host->socket, ENET_SOCKOPT_BROADCAST, 1);
+        if(enet_socket_get_address(local->host->socket, &bound) == 0) {
+            lan_finder_request_join(&local->finder, local->host->socket, bound.port, addr,
+                                    settings_get()->net.net_connect_port);
+        } else {
+            log_info("LAN: could not read our own game port");
+        }
+    }
+#endif
 
     // Disable connect button and address input field
     component_disable(local->connect_button, 1);
@@ -86,9 +135,14 @@ void menu_connect_start(component *c, void *userdata) {
     menu_select(component_get_parent(c), local->cancel_button);
 
     // Set address
+#ifdef __PSP__
+    enet_address_set_host_ip(&address, addr);
+#else
     enet_address_set_host(&address, addr);
+#endif
     address.port = settings_get()->net.net_connect_port;
 
+    log_info("Connecting to %s port %d", addr, address.port);
     ENetPeer *peer = enet_host_connect(local->host, &address, 3, 0);
     if(peer == NULL) {
         log_debug("Unable to connect to %s", addr);
@@ -107,6 +161,9 @@ void menu_connect_cancel(component *c, void *userdata) {
 
     // Finish menu
     menu_finish(component_get_parent(c));
+#ifdef __PSP__
+    lan_finder_stop(&local->finder);
+#endif
 
     // Clean up host
     if(local->host && !local->controllers_created) {
@@ -116,9 +173,43 @@ void menu_connect_cancel(component *c, void *userdata) {
     local->host = NULL;
 }
 
+#ifdef __PSP__
+// Fills in the address of a game found on this network, so the player only has to press CONNECT.
+static void menu_connect_psp_find(component *menu, connect_menu_data *local) {
+    char ip[32];
+    uint16_t port;
+    if(!lan_finder_poll(&local->finder, ip, sizeof(ip), &port) || component_is_disabled(local->addr_input)) {
+        return;
+    }
+    if(strcmp(ip, local->found_ip) == 0) {
+        return;
+    }
+    snprintf(local->found_ip, sizeof(local->found_ip), "%s", ip);
+    log_info("LAN: found a game at %s port %u", ip, port);
+    textinput_set_text(local->addr_input, ip);
+    char port_s[highest_port_digits + 1];
+    snprintf(port_s, sizeof(port_s), "%u", port);
+    textinput_set_text(local->port_input, port_s);
+    char buf[64];
+    snprintf(buf, sizeof(buf), "FOUND A GAME: %s", ip);
+    label_set_text(local->status_label, buf);
+    menu_select(menu, local->connect_button);
+}
+#endif
+
 void menu_connect_tick(component *c) {
     connect_menu_data *local = menu_get_userdata(c);
     game_state *gs = local->s->gs;
+#ifdef __PSP__
+    if(!local->host) {
+        menu_connect_psp_find(c, local);
+    } else if(!local->controllers_created) {
+        // connecting: keep the search socket read, and keep asking the host to answer
+        char ip[32];
+        uint16_t port;
+        lan_finder_poll(&local->finder, ip, sizeof(ip), &port);
+    }
+#endif
     if(local->host) {
         ENetEvent event;
         while(!local->controllers_created && enet_host_service(local->host, &event, 0) > 0) {
@@ -130,7 +221,17 @@ void menu_connect_tick(component *c) {
             enet_peer_send(event.peer, 0, packet);
             enet_host_flush(local->host);
 
-            log_debug("connected to server!");
+            log_info("connected to server!");
+#ifdef __PSP__
+            lan_finder_stop(&local->finder);
+            // Whichever connection got through first is the one: drop the other attempt quietly.
+            for(size_t i = 0; i < local->host->peerCount; i++) {
+                ENetPeer *other = &local->host->peers[i];
+                if(other != event.peer && other->state != ENET_PEER_STATE_DISCONNECTED) {
+                    enet_peer_reset(other);
+                }
+            }
+#endif
             controller *player1_ctrl, *player2_ctrl;
             game_player *p1 = game_state_get_player(gs, 0);
             game_player *p2 = game_state_get_player(gs, 1);
@@ -175,8 +276,14 @@ void menu_connect_tick(component *c) {
             break;
         }
 
-        if(!local->controllers_created && difftime(time(NULL), local->connect_start) > 5.0) {
-            log_debug("connection timed out");
+#ifdef __PSP__
+        // PSP Wi-Fi can be slow to answer, especially with WLAN power saving on.
+        const double connect_timeout = 10.0;
+#else
+        const double connect_timeout = 5.0;
+#endif
+        if(!local->controllers_created && difftime(time(NULL), local->connect_start) > connect_timeout) {
+            log_info("connection timed out");
             menu_connect_cancel(local->cancel_button, local->s);
         }
 
@@ -205,8 +312,29 @@ component *menu_connect_create(scene *s) {
     local->controllers_created = 0;
     local->connect_start = 0;
 
-    local->addr_input = textinput_create(40, "Enter an IP address or hostname you wish to connect to.",
-                                         settings_get()->net.net_connect_ip);
+    const char *start_addr = settings_get()->net.net_connect_ip;
+#ifdef __PSP__
+    local->finder.socket = ENET_SOCKET_NULL;
+    local->finder.ask_socket = ENET_SOCKET_NULL;
+    lan_finder_start(&local->finder, psp_wifi_broadcast_ip());
+    // With no address saved yet, start from this console's own network (like "192.168.1."),
+    // so only the last number needs entering with the buttons.
+    char own_net[20] = "";
+    if(start_addr == NULL || strcmp(start_addr, "localhost") == 0) {
+        const char *ip = psp_wifi_ip();
+        const char *last_dot = strrchr(ip, '.');
+        if(last_dot && (size_t)(last_dot - ip) + 2 <= sizeof(own_net)) {
+            memcpy(own_net, ip, last_dot - ip + 1);
+            own_net[last_dot - ip + 1] = '\0';
+            start_addr = own_net;
+        }
+    }
+    local->status_label = label_create("LOOKING FOR GAMES...");
+    label_set_text_horizontal_align(local->status_label, TEXT_ALIGN_CENTER);
+    label_set_font(local->status_label, FONT_SMALL);
+    menu_attach(menu, local->status_label);
+#endif
+    local->addr_input = textinput_create(40, "Enter an IP address or hostname you wish to connect to.", start_addr);
     local->port_input = textinput_create(highest_port_digits + 1, "Enter the remote port you wish to connect to.", "");
     textinput_set_font(local->addr_input, FONT_BIG);
     textinput_set_font(local->port_input, FONT_BIG);

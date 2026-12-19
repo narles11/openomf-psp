@@ -3,6 +3,7 @@
 #include "game/game_state.h"
 #include "game/utils/settings.h"
 #include "game/utils/version.h"
+#include "platform/psp_wifi.h"
 #include "platform/time.h"
 #include "resources/resource_files.h"
 #include "resources/resource_paths.h"
@@ -15,6 +16,10 @@
 #include "utils/random.h"
 
 #include <enet/enet.h>
+#ifdef __PSP__
+// From the PSP SDK (pspsdk.h, whose other headers do not build with -pedantic).
+void pspSdkDisableFPUExceptions(void);
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -36,6 +41,13 @@ int main(int argc, char *argv[]) {
     char *oldlobbyaddr = NULL;
     char *trace_file = NULL;
     int retval = 1;
+
+#ifdef __PSP__
+    // A PSP stops the whole console on floating-point errors such as 0.0 / 0.0, where a PC just
+    // carries on with an "infinity" or "not a number" result. The network code divides by an
+    // empty average right after two consoles connect, which switched them off. Behave like a PC.
+    pspSdkDisableFPUExceptions();
+#endif
     unsigned short connect_port = 0;
     unsigned short listen_port = 0;
     engine_init_flags init_flags;
@@ -289,6 +301,9 @@ int main(int argc, char *argv[]) {
     // Close everything
     engine_close();
 exit_5:
+#ifdef __PSP__
+    psp_wifi_close();
+#endif
     enet_deinitialize();
 exit_4:
     joystick_close();

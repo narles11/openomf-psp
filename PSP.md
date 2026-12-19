@@ -50,3 +50,38 @@ The host build generates the language files from the current source. The PSP
 build produces `build/psp/EBOOT.PBP`; packaging adds the game data and languages
 to `build/psp/openomf-psp.zip`. To test, copy
 `build/psp/PSP/GAME/OpenOMF/` to `PSP/GAME/` on a PSP or PPSSPP Memory Stick.
+
+## Network play over Wi-Fi (router)
+
+Two consoles on the same Wi-Fi network can fight each other with NETWORK PLAY.
+Ad hoc (console to console, no router) is not supported yet.
+
+1. On each console, save a Wi-Fi connection in the console's own
+   Settings > Network Settings > Infrastructure Mode.
+2. Open NETWORK PLAY. The game joins the connection shown next to WI-FI
+   (left/right picks another one) and shows the console's address when it is
+   connected. CONNECT TO SERVER and START SERVER stay off until then. The
+   choice is saved as `net_psp_wifi_config`.
+3. One player picks START SERVER. It listens on port 2097 (`net_connect_port`)
+   unless `net_listen_port_start` is set, shows its address, and announces the
+   game to the network once a second (UDP broadcast to port 2098).
+4. The other player picks CONNECT TO SERVER. When it hears the announcement it
+   fills in the address and port and moves to CONNECT. If it does not, enter
+   the address shown on the host with the d-pad: up/down changes a character,
+   left/right moves.
+
+The internet lobby is hidden on the PSP for now. Code: `src/platform/psp_wifi.c`
+(joining the Wi-Fi) and `src/game/utils/lan_discovery.c` (finding games).
+
+Two PSP SDK problems affect networking, and the build works around both
+(see the PSP section of `CMakeLists.txt`):
+
+- The SDK's `recvmsg()` (libcglue) receives a message but reports 0 bytes, so
+  ENet never saw anything arrive. `src/psp_recvmsg.c` replaces it.
+- When a PSP system library is pulled into the link twice, its import table
+  is split and the console calls the wrong functions. ENet and cglue are
+  linked first, and functions asked for late are requested with `-u`. PPSSPP
+  prints "Unknown syscall" at load time when this goes wrong.
+
+Tested in PPSSPP: two emulated PSPs join the (emulated) Wi-Fi, the joining one
+finds the host by itself, and both reach the network pilot selection screen.
