@@ -107,8 +107,16 @@ void lan_announce_sweep(lan_announcer *a, const char *own_ip, const char *broadc
     }
     uint32_t o = ENET_NET_TO_HOST_32(own.host);
     uint32_t b = ENET_NET_TO_HOST_32(bcast.host);
+    // own XOR broadcast leaves out host bits that are set in our own address, so fill in every bit
+    // below the highest one: 192.168.4.67 with broadcast 192.168.7.255 gives 0x3BC, which becomes 0x3FF.
     uint32_t hostmask = o ^ b;
+    hostmask |= hostmask >> 1;
+    hostmask |= hostmask >> 2;
+    hostmask |= hostmask >> 4;
+    hostmask |= hostmask >> 8;
+    hostmask |= hostmask >> 16;
     if(b == 0xFFFFFFFF || (hostmask & (hostmask + 1)) != 0 || hostmask < 2) {
+        log_info("LAN: not introducing this console (address %s, broadcast %s)", own_ip, broadcast_ip);
         return; // not a usable network
     }
     a->sweep_own = o;
