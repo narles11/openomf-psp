@@ -127,9 +127,103 @@ bool lan_announce_start(lan_announcer *a, uint16_t game_port, const char *extra_
     return true;
 }
 
+// Introducing the host to the addresses around its own, nearest first, by sending each one the announcement
+// directly. A console only answers a unicast from an address it knows, and on some networks (a PSP Go host on a mesh
+// router) the joining console's broadcasts never reach the host, so neither side can start: the host sending to the
+// joiner's address once fixes that. Each address nobody answers leaves a lookup pending on the host, and a PSP Go
+// stops sending and receiving altogether once a few hundred pile up (20 a second did it after about 15 seconds). So:
+// the nearest 64 at 10 a second, then the rest of the network (up to a /22) at 2 a second, which never has more than
+// a few dozen pending.
+#define SWEEP_MAX 1022
+#define SWEEP_FAST_COUNT 64
+#define SWEEP_FAST_INTERVAL_MS 100
+#define SWEEP_SLOW_INTERVAL_MS 500
+
+void lan_announce_sweep(lan_announcer *a, const char *own_ip, const char *broadcast_ip) {
+    ENetAddress own, bcast;
+    if(!own_ip || !broadcast_ip || enet_address_set_host_ip(&own, own_ip) != 0 ||
+       enet_address_set_host_ip(&bcast, broadcast_ip) != 0) {
+        return;
+    }
+    uint32_t o = ENET_NET_TO_HOST_32(own.host);
+    uint32_t b = ENET_NET_TO_HOST_32(bcast.host);
+    // own XOR broadcast leaves out host bits that are set in our own address, so fill in every bit
+    // below the highest one: 192.168.4.67 with broadcast 192.168.7.255 gives 0x3BC, which becomes 0x3FF.
+    uint32_t hostmask = o ^ b;
+    hostmask |= hostmask >> 1;
+    hostmask |= hostmask >> 2;
+    hostmask |= hostmask >> 4;
+    hostmask |= hostmask >> 8;
+    hostmask |= hostmask >> 16;
+    if(b == 0xFFFFFFFF || (hostmask & (hostmask + 1)) != 0 || hostmask < 2) {
+        log_info("LAN: not introducing this console (address %s, broadcast %s)", own_ip, broadcast_ip);
+        return; // not a usable network
+    }
+    a->sweep_own = o;
+    a->sweep_lo = (o & ~hostmask) + 1;
+    a->sweep_hi = b - 1;
+    a->sweep_k = 0;
+    a->sweep_sent = 0;
+    a->sweep_last_ms = 0;
+}
+
+// Returns false once every address has been tried.
+static bool sweep_send_one(lan_announcer *a, const ENetBuffer *buf) {
+    // Nearest first: own+1, own-1, own+2, own-2, ...
+    for(;;) {
+        a->sweep_k++;
+        int64_t d = (a->sweep_k + 1) / 2;
+        int64_t target = (a->sweep_k & 1) ? (int64_t)a->sweep_own + d : (int64_t)a->sweep_own - d;
+        bool past_lo = (int64_t)a->sweep_own - d < (int64_t)a->sweep_lo;
+        bool past_hi = (int64_t)a->sweep_own + d > (int64_t)a->sweep_hi;
+        if((past_lo && past_hi) || a->sweep_sent >= SWEEP_MAX) {
+            return false;
+        }
+        if(target < (int64_t)a->sweep_lo || target > (int64_t)a->sweep_hi) {
+            continue;
+        }
+        ENetAddress to;
+        to.host = ENET_HOST_TO_NET_32((uint32_t)target);
+        to.port = LAN_DISCOVERY_PORT;
+        enet_socket_send(a->socket, &to, buf, 1);
+        a->sweep_sent++;
+        return true;
+    }
+}
+
+static void sweep_step(lan_announcer *a, const ENetBuffer *buf) {
+    if(a->sweep_hi == 0) {
+        return;
+    }
+    uint64_t now = time_ms();
+    uint64_t interval = a->sweep_sent < SWEEP_FAST_COUNT ? SWEEP_FAST_INTERVAL_MS : SWEEP_SLOW_INTERVAL_MS;
+    if(a->sweep_last_ms != 0 && now - a->sweep_last_ms < interval) {
+        return;
+    }
+    a->sweep_last_ms = now;
+    if(!sweep_send_one(a, buf)) {
+        log_info("LAN: introduced this console to all %d addresses on the network", a->sweep_sent);
+        a->sweep_hi = 0;
+        return;
+    }
+    if(a->sweep_sent == SWEEP_FAST_COUNT) {
+        log_info("LAN: introduced this console to the nearest %d addresses, continuing slowly", a->sweep_sent);
+    }
+}
+
 void lan_announce_tick(lan_announcer *a) {
     if(a->socket == ENET_SOCKET_NULL) {
         return;
+    }
+    {
+        unsigned char packet[PACKET_LEN];
+        memcpy(packet, MAGIC, MAGIC_LEN);
+        packet[MAGIC_LEN] = (unsigned char)(a->game_port >> 8);
+        packet[MAGIC_LEN + 1] = (unsigned char)(a->game_port & 0xFF);
+        ENetBuffer sbuf;
+        sbuf.data = packet;
+        sbuf.dataLength = sizeof(packet);
+        sweep_step(a, &sbuf);
     }
     // Read the discovery port: our own announcements come back here, and joining players' asks.
     for(int i = 0; a->probe != ENET_SOCKET_NULL && i < 16; i++) {
@@ -186,8 +280,10 @@ void lan_announce_tick(lan_announcer *a) {
         a->last_status_ms = now;
     } else if(now - a->last_status_ms >= 5000) {
         a->last_status_ms = now;
-        log_info("LAN host: sent %u (%u failed); heard own %u, asks %u, joins %u, other %u; game port heard %u",
-                 a->sent, a->send_failed, a->probe_own, a->probe_asks, a->joins, a->probe_other, a->game_packets);
+        log_info("LAN host: sent %u (%u failed); heard own %u, asks %u, joins %u, other %u; game port heard %u; "
+                 "introduced %d",
+                 a->sent, a->send_failed, a->probe_own, a->probe_asks, a->joins, a->probe_other, a->game_packets,
+                 a->sweep_sent);
     }
     for(int i = 0; i < a->target_count; i++) {
         a->sent++;

@@ -242,6 +242,7 @@ component *menu_listen_create(scene *s) {
     lan_announce_start(&local->lan, address.port, psp_wifi_broadcast_ip(), local->host->socket);
     lan_host_intercept_set_announcer(&local->lan);
     lan_announce_set_game_host(&local->lan, local->host);
+    lan_announce_sweep(&local->lan, psp_wifi_ip(), psp_wifi_broadcast_ip());
 #endif
 
     // Create the menu
