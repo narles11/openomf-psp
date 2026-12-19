@@ -18,6 +18,19 @@
 #include "utils/log.h"
 #include "utils/miscmath.h"
 
+// On PSP the heartbeat round trip over Wi-Fi jitters by several ticks, both
+// from the radio and because ticks run in batches of 2-3 per rendered frame.
+// The desktop tolerance of 1 tick almost never holds there, so the two
+// consoles never agree to start. Loosen it, and log the start handshake at
+// INFO level so it shows in the log file.
+#ifdef __PSP__
+#define NET_GUESS_TOLERANCE 8
+#define NET_SYNC_LOG log_info
+#else
+#define NET_GUESS_TOLERANCE 2
+#define NET_SYNC_LOG log_debug
+#endif
+
 typedef struct {
     ENetHost *host;
     ENetPeer *peer;
@@ -37,6 +50,10 @@ typedef struct {
     bool synchronized;
     // how many times we've tried to guess the peer's tick
     int guesses;
+    // pre-start statistics, only used for logging
+    unsigned guess_hits;
+    unsigned guess_misses;
+    uint32_t last_sync_report;
     // how many ticks we've told the peer to adjust to align our clocks
     uint32_t peer_proposal;
     // how many ticks we're offsetting the local ticks by to align our clocks
@@ -751,17 +768,18 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
 
     if(ticks == data->local_proposal && !data->synchronized) {
         if(data->confirmed) {
-            log_debug("time to start match: %" PRIu32, ticks);
+            NET_SYNC_LOG("time to start match: %" PRIu32, ticks);
             data->synchronized = true;
         } else {
             // proposal expired
+            NET_SYNC_LOG("start proposal %" PRIu32 " expired without confirmation", ticks);
             data->local_proposal = 0;
             data->peer_proposal = 0;
         }
     }
 
     if(data->local_proposal && ticks > data->local_proposal && !data->synchronized) {
-        log_debug("missed synchronize tick %" PRIu32 " -- @ %" PRIu32, data->local_proposal, ticks);
+        NET_SYNC_LOG("missed synchronize tick %" PRIu32 " -- @ %" PRIu32, data->local_proposal, ticks);
         data->local_proposal = 0;
         data->peer_proposal = 0;
         data->confirmed = false;
@@ -890,17 +908,29 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
                             uint32_t peerticks = serial_read_int32(&ser);
                             uint32_t peerguess = serial_read_int32(&ser);
 
-                            if(udist(peerguess, int_ticks) < 2) {
+                            uint32_t guess_diff = udist(peerguess, int_ticks);
+                            if(guess_diff < NET_GUESS_TOLERANCE) {
                                 data->guesses++;
+                                data->guess_hits++;
                             } else {
+                                data->guess_misses++;
                                 if(!data->synchronized) {
                                     log_debug("peer %d @ %" PRIu32 " guessed our ticks INcorrectly! %" PRIu32
                                               " %" PRIu32 " %" PRIu32 ", actually  %" PRIu32,
                                               id, peerticks, start, peerguess, peerguess - start, int_ticks - start);
                                 }
+#ifndef __PSP__
                                 data->guesses--;
+#endif
                             }
                             int newrtt = udist(int_ticks, start);
+                            if(!data->synchronized && udist(ticks, data->last_sync_report) >= 200) {
+                                data->last_sync_report = ticks;
+                                NET_SYNC_LOG("net sync: tick %" PRIu32 " guesses %d (hits %u misses %u) rtt %d diff %" PRIu32
+                                             " proposal %" PRIu32 "/%" PRIu32 " confirmed %d",
+                                             ticks, data->guesses, data->guess_hits, data->guess_misses, newrtt,
+                                             guess_diff, data->local_proposal, data->peer_proposal, data->confirmed);
+                            }
                             if(data->guesses >= 10 &&
                                ((data->id == ROLE_SERVER && int_ticks % 37 == 0) ||
                                 (data->id == ROLE_CLIENT && int_ticks % 73 == 0)) &&
@@ -910,7 +940,7 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
                                 data->local_proposal = ticks + 100;
                                 uint32_t seed = time(NULL);
                                 random_seed(&ctrl->gs->rand, seed);
-                                log_debug("proposing peer start game at their time %" PRIu32 ", my time %" PRIu32
+                                NET_SYNC_LOG("proposing peer start game at their time %" PRIu32 ", my time %" PRIu32
                                           ", seed %" PRIu32,
                                           data->peer_proposal, data->local_proposal, seed);
                                 ENetPacket *start_packet;
@@ -978,7 +1008,7 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
                         uint32_t local_proposal = serial_read_uint32(&ser);
                         uint32_t seed = serial_read_uint32(&ser);
                         if(peer_proposal + data->tick_offset > ticks && data->peer_proposal == 0) {
-                            log_debug("got peer proposal to start @ %" PRIu32 " (currently %" PRIu32 "), seed %" PRIu32,
+                            NET_SYNC_LOG("got peer proposal to start @ %" PRIu32 " (currently %" PRIu32 "), seed %" PRIu32,
                                       peer_proposal, ticks, seed);
                             data->local_proposal = peer_proposal;
                             data->peer_proposal = local_proposal;
@@ -1004,13 +1034,17 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
                             }
                             enet_host_flush(host);
                             serial_free(&start_ser);
+                        } else {
+                            NET_SYNC_LOG("ignored peer proposal %" PRIu32 " at tick %" PRIu32 " (offset %d, ours %" PRIu32
+                                         ")",
+                                         peer_proposal, ticks, data->tick_offset, data->peer_proposal);
                         }
                     } break;
                     case EVENT_TYPE_CONFIRM_START: {
                         uint32_t peer_proposal = serial_read_uint32(&ser);
                         if(data->peer_proposal == peer_proposal) {
                             // peer has agreed to our proposal
-                            log_debug("peer agreed to start at %" PRIu32 " (local %" PRIu32 "), currently %" PRIu32 "",
+                            NET_SYNC_LOG("peer agreed to start at %" PRIu32 " (local %" PRIu32 "), currently %" PRIu32 "",
                                       peer_proposal, data->local_proposal, ticks);
                             data->confirmed = true;
                         }
