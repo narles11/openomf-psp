@@ -87,6 +87,8 @@ typedef struct {
     uint32_t last_peer_input_tick;
     // the last action the peer took
     uint8_t last_peer_action;
+    // the last menu (non-gameplay) action we sent to the peer
+    int last_menu_action_sent;
     SDL_RWops *trace_file;
     game_state *gs_bak;
     int winner;
@@ -803,6 +805,7 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
         omf_free(data->gs_bak);
         data->last_action = ACT_NONE;
         data->last_peer_action = ACT_NONE;
+        data->last_menu_action_sent = 0;
         data->last_peer_input_tick = 0;
         data->synchronized = false;
         data->local_proposal = 0;
@@ -870,6 +873,9 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
                                         insert_event(data, remote_tick, action, abs(data->id - 1));
                                     }
                                 } else {
+                                    if(action != ACT_STOP) {
+                                        NET_SYNC_LOG("received menu action %d", action);
+                                    }
                                     if(action == ACT_ESC) {
                                         ctrl->gs->menu_ctrl->queued = action;
                                     } else {
@@ -1243,6 +1249,16 @@ void controller_hook(controller *ctrl, int action) {
             insert_event(data, ctrl->gs->tick - data->local_proposal + NET_INPUT_DELAY /*+ (ctrl->rtt / 2)*/, action,
                          data->id);
         } else {
+            // An idle controller reports ACT_STOP on every tick. Each of these is a reliable packet, and at 100 a
+            // second they flood a slow link (PSP Wi-Fi): real presses queue up behind them and arrive many seconds
+            // late, or never. Send a STOP only once after a real action.
+            if(action == ACT_STOP && data->last_menu_action_sent == ACT_STOP) {
+                return;
+            }
+            data->last_menu_action_sent = action;
+            if(action != ACT_STOP) {
+                NET_SYNC_LOG("sending menu action %d", action);
+            }
             serial ser;
             ENetPacket *packet;
             serial_create(&ser);
