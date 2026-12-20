@@ -221,7 +221,11 @@ void menu_connect_tick(component *c) {
             enet_peer_send(event.peer, 0, packet);
             enet_host_flush(local->host);
 
-            log_info("connected to server!");
+            {
+                char peer_ip[32] = "?";
+                enet_address_get_host_ip(&event.peer->address, peer_ip, sizeof(peer_ip));
+                log_info("connected to server! (%s port %u)", peer_ip, event.peer->address.port);
+            }
 #ifdef __PSP__
             lan_finder_stop(&local->finder);
             // Whichever connection got through first is the one: drop the other attempt quietly.

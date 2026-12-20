@@ -27,8 +27,12 @@
 #else
 #define NET_GUESS_TOLERANCE 2
 #endif
-// details of the start handshake, for debugging
+// details of the start handshake, for debugging (in the PSP's log for now, while ad hoc play is tested)
+#ifdef __PSP__
+#define NET_SYNC_LOG log_info
+#else
 #define NET_SYNC_LOG log_debug
+#endif
 
 typedef struct {
     ENetHost *host;

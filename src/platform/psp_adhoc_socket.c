@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "platform/time.h"
 #include "utils/log.h"
 
 // ENet's own functions, which the linker renames when it redirects calls here.
@@ -50,10 +51,16 @@ int __wrap_enet_address_get_host_ip(const ENetAddress *address, char *name, size
 #define SHIM_BASE 0x4000
 #define SHIM_MAX 8
 #define MAX_KNOWN 16
-// The PSP keeps this much of what arrives for each socket until it is read.
-#define PDP_BUFFER_SIZE 0x4000
+// The PSP keeps this much of what arrives for each socket until it is read. It comes out of
+// the network library's memory, shared by every socket.
+#define PDP_BUFFER_SIZE 0x2000
 #define PDP_MAX_DATAGRAM 2048
 #define ADHOC_ERROR_WOULD_BLOCK 0x80410709
+// The PSP's send queue is full for now.
+#define NET_ERROR_NO_SPACE 0x80410001
+#define SEND_RETRIES 3
+// How often to write each socket's traffic to the log.
+#define STATS_INTERVAL_MS 10000
 // Ports given to sockets bound to port 0.
 #define EPHEMERAL_FIRST 50000
 #define EPHEMERAL_COUNT 10000
@@ -62,6 +69,10 @@ typedef struct {
     bool used;
     int pdp;             // the PSP's id for the ad hoc socket, or -1 until it is opened
     unsigned short port; // our port, or 0 until bound
+    // Traffic since the socket was opened, for the log.
+    unsigned sent, send_failed, received, receive_failed;
+    unsigned last_send_error, last_receive_error;
+    unsigned logged_sent, logged_received;
 } shim_socket;
 
 static bool enabled = false;
@@ -73,6 +84,8 @@ static int known_count = 0;
 static int known_next = 0;
 static unsigned next_ephemeral = 0;
 static int send_errors = 0;
+static int receive_errors = 0;
+static uint64_t stats_logged_ms = 0;
 
 static const uint8_t BROADCAST_MAC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
@@ -150,6 +163,7 @@ void psp_adhoc_socket_enable(bool on, const uint8_t mac[6]) {
         known_count = 0;
         known_next = 0;
         send_errors = 0;
+        receive_errors = 0;
     }
 }
 
@@ -161,6 +175,28 @@ uint32_t psp_adhoc_socket_own_host(void) {
     return mac_to_host(own_mac);
 }
 
+static void log_traffic(const shim_socket *s) {
+    log_info("Ad hoc: port %u sent %u (failed %u, last error %08X), received %u (failed %u, last error %08X)", s->port,
+             s->sent, s->send_failed, s->last_send_error, s->received, s->receive_failed, s->last_receive_error);
+}
+
+// Every few seconds, writes the traffic of each socket that had any since last time.
+static void log_traffic_now_and_then(void) {
+    uint64_t now = time_ms();
+    if(now - stats_logged_ms < STATS_INTERVAL_MS) {
+        return;
+    }
+    stats_logged_ms = now;
+    for(int i = 0; i < SHIM_MAX; i++) {
+        shim_socket *s = &shims[i];
+        if(s->used && s->pdp >= 0 && (s->sent != s->logged_sent || s->received != s->logged_received)) {
+            log_traffic(s);
+            s->logged_sent = s->sent;
+            s->logged_received = s->received;
+        }
+    }
+}
+
 ENetSocket __wrap_enet_socket_create(ENetSocketType type) {
     if(!enabled) {
         return __real_enet_socket_create(type);
@@ -170,9 +206,9 @@ ENetSocket __wrap_enet_socket_create(ENetSocketType type) {
     }
     for(int i = 0; i < SHIM_MAX; i++) {
         if(!shims[i].used) {
+            memset(&shims[i], 0, sizeof(shims[i]));
             shims[i].used = true;
             shims[i].pdp = -1;
-            shims[i].port = 0;
             return SHIM_BASE + i;
         }
     }
@@ -240,7 +276,16 @@ int __wrap_enet_socket_send(ENetSocket socket, const ENetAddress *address, const
     uint8_t mac[6];
     host_to_mac(address->host, mac);
     int ret = sceNetAdhocPdpSend(s->pdp, mac, address->port, data, len, 0, 1);
+    for(int tries = 0;
+        tries < SEND_RETRIES && ((unsigned)ret == ADHOC_ERROR_WOULD_BLOCK || (unsigned)ret == NET_ERROR_NO_SPACE);
+        tries++) {
+        // The radio is still busy with earlier packets; give it a moment.
+        sceKernelDelayThread(1000);
+        ret = sceNetAdhocPdpSend(s->pdp, mac, address->port, data, len, 0, 1);
+    }
     if(ret < 0) {
+        s->send_failed++;
+        s->last_send_error = (unsigned)ret;
         // Treat it as lost on the way: ENet sends it again if it matters, and an error
         // here would make ENet give up on the whole connection.
         if(send_errors++ < 5) {
@@ -248,6 +293,7 @@ int __wrap_enet_socket_send(ENetSocket socket, const ENetAddress *address, const
         }
         return 0;
     }
+    s->sent++;
     return (int)len;
 }
 
@@ -262,16 +308,22 @@ int __wrap_enet_socket_receive(ENetSocket socket, ENetAddress *address, ENetBuff
     uint8_t mac[6];
     unsigned short port = 0;
     int len = (int)buffers[0].dataLength;
+    log_traffic_now_and_then();
     int ret = sceNetAdhocPdpRecv(s->pdp, mac, &port, buffers[0].data, &len, 0, 1);
     if(ret < 0) {
         if((unsigned)ret != ADHOC_ERROR_WOULD_BLOCK) {
-            log_debug("Ad hoc: receiving failed: 0x%08X", (unsigned)ret);
+            s->receive_failed++;
+            s->last_receive_error = (unsigned)ret;
+            if(receive_errors++ < 5) {
+                log_warn("Ad hoc: receiving on port %u failed: 0x%08X", s->port, (unsigned)ret);
+            }
         }
         return 0;
     }
     if(memcmp(mac, own_mac, 6) == 0) {
         return 0; // our own broadcast
     }
+    s->received++;
     remember_mac(mac);
     if(address != NULL) {
         address->host = mac_to_host(mac);
@@ -310,7 +362,7 @@ void __wrap_enet_socket_destroy(ENetSocket socket) {
     }
     if(s->pdp >= 0) {
         sceNetAdhocPdpDelete(s->pdp, 0);
-        log_debug("Ad hoc: closed port %u", s->port);
+        log_traffic(s);
     }
     s->used = false;
     s->pdp = -1;
