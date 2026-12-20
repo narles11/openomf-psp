@@ -1,3 +1,6 @@
+#ifdef __PSP__
+#include <unistd.h>
+#endif
 #include "utils/log.h"
 
 #include <SDL_mutex.h>
@@ -233,6 +236,12 @@ ATTR_NONNULL(3) static void log_vmsg_channel(trace_channel module, log_level lev
             fprintf(target->fp, "\n");
         }
         fflush(target->fp);
+#ifdef __PSP__
+        // Make the Memory Stick keep each line, so the log survives a crash that switches the console off.
+        if(target->close) {
+            fsync(fileno(target->fp));
+        }
+#endif
         SDL_UnlockMutex(target->lock);
     }
 }

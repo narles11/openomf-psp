@@ -128,6 +128,9 @@ typedef struct {
     int net_ext_port_end;
     int net_use_upnp;
     int net_use_pmp;
+#ifdef __PSP__
+    int net_psp_wifi_config; // which saved PSP Wi-Fi connection to use, from 1
+#endif
 } settings_network;
 
 typedef struct {
