@@ -152,6 +152,23 @@ void menu_connect_start(component *c, void *userdata) {
     time(&local->connect_start);
 }
 
+#ifdef __PSP__
+// Drops a connection that was made but never got to the match: the network controller owns the
+// connection, and would otherwise keep it (and its port) open after leaving this screen.
+static void menu_connect_drop_network_players(game_state *gs) {
+    for(int i = 0; i < 2; i++) {
+        game_player *p = game_state_get_player(gs, i);
+        controller *old = game_player_get_ctrl(p);
+        if(old != NULL && old->type == CTRL_TYPE_NETWORK) {
+            controller *fresh = omf_calloc(1, sizeof(controller));
+            controller_init(fresh, gs);
+            fresh->har_obj_id = old->har_obj_id;
+            game_player_set_ctrl(p, fresh);
+        }
+    }
+}
+#endif
+
 void menu_connect_cancel(component *c, void *userdata) {
 
     connect_menu_data *local = menu_get_userdata(component_get_parent(c));
@@ -169,6 +186,11 @@ void menu_connect_cancel(component *c, void *userdata) {
     if(local->host && !local->controllers_created) {
         enet_host_destroy(local->host);
     }
+#ifdef __PSP__
+    if(local->controllers_created) {
+        menu_connect_drop_network_players(local->s->gs);
+    }
+#endif
     local->controllers_created = 0;
     local->host = NULL;
 }

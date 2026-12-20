@@ -37,6 +37,7 @@ int __wrap_enet_socket_bind(ENetSocket socket, const ENetAddress *address);
 int __wrap_enet_socket_get_address(ENetSocket socket, ENetAddress *address);
 int __wrap_enet_socket_set_option(ENetSocket socket, ENetSocketOption option, int value);
 int __wrap_enet_socket_get_option(ENetSocket socket, ENetSocketOption option, int *value);
+// Sends the datagrams waiting on socket `s`, if any.
 int __wrap_enet_socket_send(ENetSocket socket, const ENetAddress *address, const ENetBuffer *buffers,
                             size_t buffer_count);
 int __wrap_enet_socket_receive(ENetSocket socket, ENetAddress *address, ENetBuffer *buffers, size_t buffer_count);
@@ -55,6 +56,12 @@ int __wrap_enet_address_get_host_ip(const ENetAddress *address, char *name, size
 // the network library's memory, shared by every socket.
 #define PDP_BUFFER_SIZE 0x2000
 #define PDP_MAX_DATAGRAM 2048
+// The PSP's ad hoc radio carries only so many packets a second, far fewer than over a router.
+// So everything a socket sends to one place before it next looks for incoming packets goes out
+// as one ad hoc packet: a header, then each datagram with its length in front. Kept under the
+// size the PSP sends in one piece (1444 bytes).
+#define BATCH_MAX 1440
+static const uint8_t BATCH_MAGIC[2] = {0x0A, 0xDB};
 #define ADHOC_ERROR_WOULD_BLOCK 0x80410709
 // The PSP's send queue is full for now.
 #define NET_ERROR_NO_SPACE 0x80410001
@@ -73,6 +80,17 @@ typedef struct {
     unsigned sent, send_failed, received, receive_failed;
     unsigned last_send_error, last_receive_error;
     unsigned logged_sent, logged_received;
+    unsigned datagrams_sent; // before batching, for the log
+    // Datagrams waiting to go out together, all to one place.
+    uint8_t out[BATCH_MAX];
+    size_t out_len;
+    uint8_t out_mac[6];
+    unsigned short out_port;
+    // An ad hoc packet received, and how far through its datagrams we are.
+    uint8_t in[PDP_MAX_DATAGRAM];
+    size_t in_len, in_pos;
+    uint8_t in_mac[6];
+    unsigned short in_port;
 } shim_socket;
 
 static bool enabled = false;
@@ -176,8 +194,10 @@ uint32_t psp_adhoc_socket_own_host(void) {
 }
 
 static void log_traffic(const shim_socket *s) {
-    log_info("Ad hoc: port %u sent %u (failed %u, last error %08X), received %u (failed %u, last error %08X)", s->port,
-             s->sent, s->send_failed, s->last_send_error, s->received, s->receive_failed, s->last_receive_error);
+    log_info("Ad hoc: port %u sent %u packets holding %u (failed %u, last error %08X), received %u (failed %u, last "
+             "error %08X)",
+             s->port, s->sent, s->datagrams_sent, s->send_failed, s->last_send_error, s->received, s->receive_failed,
+             s->last_receive_error);
 }
 
 // Every few seconds, writes the traffic of each socket that had any since last time.
@@ -254,6 +274,41 @@ int __wrap_enet_socket_get_option(ENetSocket socket, ENetSocketOption option, in
     return 0;
 }
 
+static void batch_flush(shim_socket *s) {
+    if(s == NULL || s->out_len == 0 || s->pdp < 0) {
+        return;
+    }
+    int ret = sceNetAdhocPdpSend(s->pdp, s->out_mac, s->out_port, s->out, s->out_len, 0, 1);
+    for(int tries = 0;
+        tries < SEND_RETRIES && ((unsigned)ret == ADHOC_ERROR_WOULD_BLOCK || (unsigned)ret == NET_ERROR_NO_SPACE);
+        tries++) {
+        // The radio is still busy with earlier packets; give it a moment.
+        sceKernelDelayThread(1000);
+        ret = sceNetAdhocPdpSend(s->pdp, s->out_mac, s->out_port, s->out, s->out_len, 0, 1);
+    }
+    if(ret < 0) {
+        // Treat it as lost on the way: ENet sends again what matters.
+        s->send_failed++;
+        s->last_send_error = (unsigned)ret;
+        if(send_errors++ < 5) {
+            log_warn("Ad hoc: sending to port %u failed: 0x%08X", s->out_port, (unsigned)ret);
+        }
+    } else {
+        s->sent++;
+    }
+    s->out_len = 0;
+}
+
+// Sends what every socket has waiting. Some sockets only ever send (the game's announcements), so this runs
+// whenever any socket looks for incoming packets, which the game does every frame.
+static void batch_flush_all(void) {
+    for(int i = 0; i < SHIM_MAX; i++) {
+        if(shims[i].used) {
+            batch_flush(&shims[i]);
+        }
+    }
+}
+
 int __wrap_enet_socket_send(ENetSocket socket, const ENetAddress *address, const ENetBuffer *buffers,
                             size_t buffer_count) {
     shim_socket *s = shim_get(socket);
@@ -263,37 +318,52 @@ int __wrap_enet_socket_send(ENetSocket socket, const ENetAddress *address, const
     if(address == NULL || !shim_open(s)) {
         return -1;
     }
-    // ENet hands over a packet in pieces; ad hoc sends one block.
-    static uint8_t data[PDP_MAX_DATAGRAM];
     size_t len = 0;
     for(size_t i = 0; i < buffer_count; i++) {
-        if(len + buffers[i].dataLength > sizeof(data)) {
-            return -1;
-        }
-        memcpy(data + len, buffers[i].data, buffers[i].dataLength);
         len += buffers[i].dataLength;
+    }
+    if(len + 4 > BATCH_MAX) {
+        return -1; // ENet keeps its packets smaller than this
     }
     uint8_t mac[6];
     host_to_mac(address->host, mac);
-    int ret = sceNetAdhocPdpSend(s->pdp, mac, address->port, data, len, 0, 1);
-    for(int tries = 0;
-        tries < SEND_RETRIES && ((unsigned)ret == ADHOC_ERROR_WOULD_BLOCK || (unsigned)ret == NET_ERROR_NO_SPACE);
-        tries++) {
-        // The radio is still busy with earlier packets; give it a moment.
-        sceKernelDelayThread(1000);
-        ret = sceNetAdhocPdpSend(s->pdp, mac, address->port, data, len, 0, 1);
+    if(s->out_len > 0 &&
+       (memcmp(mac, s->out_mac, 6) != 0 || address->port != s->out_port || s->out_len + 2 + len > BATCH_MAX)) {
+        batch_flush(s);
     }
-    if(ret < 0) {
-        s->send_failed++;
-        s->last_send_error = (unsigned)ret;
-        // Treat it as lost on the way: ENet sends it again if it matters, and an error
-        // here would make ENet give up on the whole connection.
-        if(send_errors++ < 5) {
-            log_warn("Ad hoc: sending to port %u failed: 0x%08X", address->port, (unsigned)ret);
-        }
-        return 0;
+    if(s->out_len == 0) {
+        memcpy(s->out, BATCH_MAGIC, 2);
+        s->out_len = 2;
+        memcpy(s->out_mac, mac, 6);
+        s->out_port = address->port;
     }
-    s->sent++;
+    s->out[s->out_len++] = (uint8_t)(len >> 8);
+    s->out[s->out_len++] = (uint8_t)len;
+    for(size_t i = 0; i < buffer_count; i++) {
+        memcpy(s->out + s->out_len, buffers[i].data, buffers[i].dataLength);
+        s->out_len += buffers[i].dataLength;
+    }
+    s->datagrams_sent++;
+    return (int)len;
+}
+
+// Hands out the next datagram of the last ad hoc packet received. Returns its length, or -1 if there are no more.
+static int batch_next(shim_socket *s, ENetAddress *address, ENetBuffer *buffer) {
+    if(s->in_pos + 2 > s->in_len) {
+        return -1;
+    }
+    size_t len = ((size_t)s->in[s->in_pos] << 8) | s->in[s->in_pos + 1];
+    s->in_pos += 2;
+    if(s->in_pos + len > s->in_len || len > buffer->dataLength) {
+        s->in_pos = s->in_len; // damaged: drop the rest
+        return -1;
+    }
+    memcpy(buffer->data, s->in + s->in_pos, len);
+    s->in_pos += len;
+    if(address != NULL) {
+        address->host = mac_to_host(s->in_mac);
+        address->port = s->in_port;
+    }
     return (int)len;
 }
 
@@ -305,31 +375,41 @@ int __wrap_enet_socket_receive(ENetSocket socket, ENetAddress *address, ENetBuff
     if(buffer_count != 1 || !shim_open(s)) {
         return -1;
     }
-    uint8_t mac[6];
-    unsigned short port = 0;
-    int len = (int)buffers[0].dataLength;
+    // Whatever was sent since the last look goes out now, one packet for each place.
+    batch_flush_all();
     log_traffic_now_and_then();
-    int ret = sceNetAdhocPdpRecv(s->pdp, mac, &port, buffers[0].data, &len, 0, 1);
-    if(ret < 0) {
-        if((unsigned)ret != ADHOC_ERROR_WOULD_BLOCK) {
-            s->receive_failed++;
-            s->last_receive_error = (unsigned)ret;
-            if(receive_errors++ < 5) {
-                log_warn("Ad hoc: receiving on port %u failed: 0x%08X", s->port, (unsigned)ret);
-            }
+    for(;;) {
+        int len = batch_next(s, address, &buffers[0]);
+        if(len >= 0) {
+            return len;
         }
-        return 0;
+        int got = (int)sizeof(s->in);
+        unsigned short port = 0;
+        s->in_len = 0;
+        s->in_pos = 0;
+        int ret = sceNetAdhocPdpRecv(s->pdp, s->in_mac, &port, s->in, &got, 0, 1);
+        if(ret < 0) {
+            if((unsigned)ret != ADHOC_ERROR_WOULD_BLOCK) {
+                s->receive_failed++;
+                s->last_receive_error = (unsigned)ret;
+                if(receive_errors++ < 5) {
+                    log_warn("Ad hoc: receiving on port %u failed: 0x%08X", s->port, (unsigned)ret);
+                }
+            }
+            return 0;
+        }
+        if(memcmp(s->in_mac, own_mac, 6) == 0) {
+            continue; // our own broadcast
+        }
+        if(got < 2 || memcmp(s->in, BATCH_MAGIC, 2) != 0) {
+            continue; // not from this game (or from an older version of it)
+        }
+        s->received++;
+        remember_mac(s->in_mac);
+        s->in_len = (size_t)got;
+        s->in_pos = 2;
+        s->in_port = port;
     }
-    if(memcmp(mac, own_mac, 6) == 0) {
-        return 0; // our own broadcast
-    }
-    s->received++;
-    remember_mac(mac);
-    if(address != NULL) {
-        address->host = mac_to_host(mac);
-        address->port = port;
-    }
-    return len;
 }
 
 int __wrap_enet_socket_wait(ENetSocket socket, enet_uint32 *condition, enet_uint32 timeout) {
@@ -338,6 +418,7 @@ int __wrap_enet_socket_wait(ENetSocket socket, enet_uint32 *condition, enet_uint
     }
     // The PSP has no way to wait for an ad hoc packet here, so nap briefly and
     // let ENet look again; ENet keeps calling until its own time runs out.
+    batch_flush_all();
     if(timeout == 0) {
         *condition = ENET_SOCKET_WAIT_NONE;
         return 0;
@@ -361,6 +442,7 @@ void __wrap_enet_socket_destroy(ENetSocket socket) {
         return;
     }
     if(s->pdp >= 0) {
+        batch_flush(s);
         sceNetAdhocPdpDelete(s->pdp, 0);
         log_traffic(s);
     }
