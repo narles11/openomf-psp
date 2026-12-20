@@ -21,15 +21,14 @@
 // On PSP the heartbeat round trip over Wi-Fi jitters by several ticks, both
 // from the radio and because ticks run in batches of 2-3 per rendered frame.
 // The desktop tolerance of 1 tick almost never holds there, so the two
-// consoles never agree to start. Loosen it, and log the start handshake at
-// INFO level so it shows in the log file.
+// consoles never agree to start. Loosen it.
 #ifdef __PSP__
 #define NET_GUESS_TOLERANCE 8
-#define NET_SYNC_LOG log_info
 #else
 #define NET_GUESS_TOLERANCE 2
-#define NET_SYNC_LOG log_debug
 #endif
+// details of the start handshake, for debugging
+#define NET_SYNC_LOG log_debug
 
 typedef struct {
     ENetHost *host;
@@ -807,7 +806,7 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
             arena_reset(ctrl->gs->sc);
             arena_ready = false;
         } else {
-            NET_SYNC_LOG("peer did not report the arena, starting anyway");
+            log_info("peer did not report the arena, starting anyway");
         }
     }
     if(arena_ready) {
@@ -819,7 +818,7 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
             send_game_information(data, data->gs_bak);
             data->arena_info_sent = true;
         }
-        NET_SYNC_LOG("match starts, waited %u ticks for the peer", (unsigned)udist(ticks, data->arena_wait_start));
+        log_info("match starts, waited %u ticks for the peer", (unsigned)udist(ticks, data->arena_wait_start));
         log_debug("cloned game state at arena tick %" PRIu32 " hash %" PRIu32,
                   data->gs_bak->tick - data->local_proposal, arena_state_hash(data->gs_bak));
         data->local_proposal = ticks; // reset the tick offset to the start of the match

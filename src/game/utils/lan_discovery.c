@@ -256,8 +256,8 @@ void lan_announce_tick(lan_announcer *a) {
             a->probe_logged++;
             char ip[32] = "?";
             enet_address_get_host_ip(&from, ip, sizeof(ip));
-            log_info("LAN: port %d received %d bytes from %s port %u%s", LAN_DISCOVERY_PORT, len, ip, from.port,
-                     is_ask ? " (a player looking for games)" : "");
+            log_debug("LAN: port %d received %d bytes from %s port %u%s", LAN_DISCOVERY_PORT, len, ip, from.port,
+                      is_ask ? " (a player looking for games)" : "");
         }
         if(is_ask) {
             answer_ask(a->socket, &from);
@@ -280,10 +280,10 @@ void lan_announce_tick(lan_announcer *a) {
         a->last_status_ms = now;
     } else if(now - a->last_status_ms >= 5000) {
         a->last_status_ms = now;
-        log_info("LAN host: sent %u (%u failed); heard own %u, asks %u, joins %u, other %u; game port heard %u; "
-                 "introduced %d",
-                 a->sent, a->send_failed, a->probe_own, a->probe_asks, a->joins, a->probe_other, a->game_packets,
-                 a->sweep_sent);
+        log_debug("LAN host: sent %u (%u failed); heard own %u, asks %u, joins %u, other %u; game port heard %u; "
+                  "introduced %d",
+                  a->sent, a->send_failed, a->probe_own, a->probe_asks, a->joins, a->probe_other, a->game_packets,
+                  a->sweep_sent);
     }
     for(int i = 0; i < a->target_count; i++) {
         a->sent++;
@@ -328,7 +328,7 @@ int ENET_CALLBACK lan_host_intercept(ENetHost *host, ENetEvent *event) {
         logged_packets++;
         char from[32] = "?";
         enet_address_get_host_ip(&host->receivedAddress, from, sizeof(from));
-        log_info("LAN: game port received %u bytes from %s", (unsigned)host->receivedDataLength, from);
+        log_debug("LAN: game port received %u bytes from %s", (unsigned)host->receivedDataLength, from);
     }
     if(is_join(host->receivedData, host->receivedDataLength)) {
         if(intercept_announcer) {
@@ -351,7 +351,7 @@ int ENET_CALLBACK lan_host_intercept(ENetHost *host, ENetEvent *event) {
         last_logged_host = host->receivedAddress.host;
         char ip[32] = "?";
         enet_address_get_host_ip(&host->receivedAddress, ip, sizeof(ip));
-        log_info("LAN: answered a player looking for games at %s", ip);
+        log_debug("LAN: answered a player looking for games at %s", ip);
     }
     return 1;
 }
@@ -482,7 +482,7 @@ bool lan_finder_poll(lan_finder *f, char *host_ip, size_t host_ip_len, uint16_t 
                     f->host_answered = true;
                     char ip[32] = "?";
                     enet_address_get_host_ip(&from, ip, sizeof(ip));
-                    log_info("LAN: the game at %s answered", ip);
+                    log_debug("LAN: the game at %s answered", ip);
                 }
                 continue;
             }
@@ -515,10 +515,11 @@ bool lan_finder_poll(lan_finder *f, char *host_ip, size_t host_ip_len, uint16_t 
         f->last_status_ms = now;
     } else if(now - f->last_status_ms >= 5000) {
         f->last_status_ms = now;
-        log_info("LAN search: heard %u announcements, %u answers, own back %u, other %u; asks %u (%u failed), joins %u "
-                 "(%u failed)",
-                 f->announcements, f->answers, f->asks_seen, f->other, f->asks_sent, f->asks_failed, f->joins_sent,
-                 f->joins_failed);
+        log_debug(
+            "LAN search: heard %u announcements, %u answers, own back %u, other %u; asks %u (%u failed), joins %u "
+            "(%u failed)",
+            f->announcements, f->answers, f->asks_seen, f->other, f->asks_sent, f->asks_failed, f->joins_sent,
+            f->joins_failed);
     }
     return found;
 }

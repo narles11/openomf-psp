@@ -236,7 +236,7 @@ component *menu_listen_create(scene *s) {
         getsockopt(local->host->socket, SOL_SOCKET, SO_SNDBUF, &snd, &len);
         int r1 = enet_socket_set_option(local->host->socket, ENET_SOCKOPT_RCVBUF, 32 * 1024);
         int r2 = enet_socket_set_option(local->host->socket, ENET_SOCKOPT_SNDBUF, 32 * 1024);
-        log_info("LAN: game socket buffers were %d/%d, set to 32 KB: %d %d", rcv, snd, r1, r2);
+        log_debug("LAN: game socket buffers were %d/%d, set to 32 KB: %d %d", rcv, snd, r1, r2);
     }
     enet_socket_set_option(local->host->socket, ENET_SOCKOPT_BROADCAST, 1);
     lan_announce_start(&local->lan, address.port, psp_wifi_broadcast_ip(), local->host->socket);

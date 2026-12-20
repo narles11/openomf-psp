@@ -152,7 +152,7 @@ static bool try_connect(void) {
        time_ms() - connect_start < BUSY_GIVE_UP_MS) {
         int state = -1;
         sceNetApctlGetState(&state);
-        log_info("Wi-Fi: busy (0x%08X, state %d), asking again", code, state);
+        log_debug("Wi-Fi: busy (0x%08X, state %d), asking again", code, state);
         if(code == APCTL_ERROR_NOT_DISCONNECTED) {
             sceNetApctlDisconnect();
         }
@@ -214,7 +214,7 @@ psp_wifi_status psp_wifi_poll(void) {
     if(state != logged_state) {
         // 0 disconnected, 1 scanning, 2 joining, 3 getting an address, 4 connected,
         // 5 checking the password (EAP), 6 exchanging keys (WPA).
-        log_info("Wi-Fi: state %d after %u ms", state, (unsigned)(time_ms() - connect_start));
+        log_debug("Wi-Fi: state %d after %u ms", state, (unsigned)(time_ms() - connect_start));
         logged_state = state;
     }
     if(state == PSP_NET_APCTL_STATE_GOT_IP) {
