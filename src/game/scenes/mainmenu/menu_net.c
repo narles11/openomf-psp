@@ -16,7 +16,8 @@
 // of the connections saved in the PSP's Network Settings, and keeps the
 // server buttons off until the console has an address on the network.
 typedef struct {
-    psp_wifi_config configs[PSP_WIFI_MAX_CONFIGS];
+    // The saved connections, then one more entry for ad hoc mode.
+    psp_wifi_config configs[PSP_WIFI_MAX_CONFIGS + 1];
     int config_count;
     component *wifi_selector;
     component *status_label;
@@ -30,10 +31,14 @@ static void menu_net_psp_show(net_menu_psp *local, psp_wifi_status status) {
     bool ready = status == PSP_WIFI_CONNECTED;
     switch(status) {
         case PSP_WIFI_CONNECTED:
-            snprintf(buf, sizeof(buf), "ADDRESS %s", psp_wifi_ip());
+            if(psp_wifi_is_adhoc()) {
+                snprintf(buf, sizeof(buf), "AD HOC READY");
+            } else {
+                snprintf(buf, sizeof(buf), "ADDRESS %s", psp_wifi_ip());
+            }
             break;
         case PSP_WIFI_CONNECTING:
-            snprintf(buf, sizeof(buf), "CONNECTING TO WI-FI...");
+            snprintf(buf, sizeof(buf), "%s", psp_wifi_is_adhoc() ? "STARTING AD HOC..." : "CONNECTING TO WI-FI...");
             break;
         case PSP_WIFI_FAILED:
             snprintf(buf, sizeof(buf), "%s", psp_wifi_error());
@@ -119,8 +124,13 @@ component *menu_net_create(scene *s) {
         snprintf(local->configs[0].name, sizeof(local->configs[0].name), "CONNECTION 1");
         local->config_count = 1;
     }
+    // Ad hoc: consoles talk to each other directly, with no router.
+    local->configs[local->config_count].id = PSP_WIFI_ADHOC;
+    snprintf(local->configs[local->config_count].name, sizeof(local->configs[0].name), "AD HOC");
+    local->config_count++;
     local->wifi_selector = textselector_create("WI-FI",
-                                               "Which Wi-Fi connection to use. Add connections in the PSP's "
+                                               "Which Wi-Fi connection to use, or AD HOC to play a console "
+                                               "nearby without a router. Add connections in the PSP's "
                                                "Settings, Network Settings, Infrastructure Mode.",
                                                menu_net_psp_wifi_toggled, local);
     int wanted = settings_get()->net.net_psp_wifi_config;

@@ -4,6 +4,8 @@
 
 #include <arpa/inet.h>
 #include <pspnet.h>
+#include <pspnet_adhoc.h>
+#include <pspnet_adhocctl.h>
 #include <pspnet_apctl.h>
 #include <pspnet_inet.h>
 #include <pspnet_resolver.h>
@@ -12,6 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "platform/psp_adhoc_socket.h"
 #include "platform/time.h"
 #include "utils/log.h"
 
@@ -26,7 +29,13 @@
 #define BUSY_RETRY_MS 500
 #define BUSY_GIVE_UP_MS 15000
 
+// Every copy of the game joins this ad hoc group, so they find each other.
+#define ADHOC_GROUP "OMF2097"
+#define ADHOC_PRODUCT "OMFG02097"
+#define ADHOC_STATE_CONNECTED 1
+
 static bool modules_loaded = false;
+static bool adhoc_loaded = false; // ad hoc modules loaded and libraries started
 static bool net_ready = false;
 static psp_wifi_status status = PSP_WIFI_IDLE;
 static int config_id = 0;
@@ -40,10 +49,13 @@ static char ip[16] = "";
 static char broadcast_ip[16] = "";
 static const char *error = "";
 
+static void adhoc_close(void);
+
 static bool wifi_init(void) {
     if(net_ready) {
         return true;
     }
+    adhoc_close();
     if(!modules_loaded) {
         int ret = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON);
         if(ret < 0) {
@@ -90,6 +102,140 @@ static bool wifi_init(void) {
     net_ready = true;
     log_info("Wi-Fi: PSP network libraries started");
     return true;
+}
+
+// Starts the PSP's ad hoc libraries and asks to join the game's group.
+static bool adhoc_start(void) {
+    if(adhoc_loaded) {
+        sceNetAdhocctlDisconnect();
+    } else {
+        int ret = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON);
+        if(ret < 0) {
+            log_error("Ad hoc: loading the PSP network module failed: 0x%08X", (unsigned)ret);
+            error = "COULD NOT START AD HOC";
+            return false;
+        }
+        ret = sceUtilityLoadNetModule(PSP_NET_MODULE_ADHOC);
+        if(ret < 0) {
+            log_error("Ad hoc: loading the PSP ad hoc module failed: 0x%08X", (unsigned)ret);
+            sceUtilityUnloadNetModule(PSP_NET_MODULE_COMMON);
+            error = "COULD NOT START AD HOC";
+            return false;
+        }
+        ret = sceNetInit(128 * 1024, 42, 4 * 1024, 42, 4 * 1024);
+        if(ret >= 0) {
+            ret = sceNetAdhocInit();
+            if(ret >= 0) {
+                struct productStruct product;
+                memset(&product, 0, sizeof(product));
+                memcpy(product.product, ADHOC_PRODUCT, sizeof(product.product));
+                ret = sceNetAdhocctlInit(0x2000, 0x30, &product);
+                if(ret < 0) {
+                    log_error("Ad hoc: sceNetAdhocctlInit failed: 0x%08X", (unsigned)ret);
+                    sceNetAdhocTerm();
+                    sceNetTerm();
+                }
+            } else {
+                log_error("Ad hoc: sceNetAdhocInit failed: 0x%08X", (unsigned)ret);
+                sceNetTerm();
+            }
+        } else {
+            log_error("Ad hoc: sceNetInit failed: 0x%08X", (unsigned)ret);
+        }
+        if(ret < 0) {
+            sceUtilityUnloadNetModule(PSP_NET_MODULE_ADHOC);
+            sceUtilityUnloadNetModule(PSP_NET_MODULE_COMMON);
+            error = "COULD NOT START AD HOC";
+            return false;
+        }
+        adhoc_loaded = true;
+        log_info("Ad hoc: PSP ad hoc libraries started");
+    }
+    int ret = sceNetAdhocctlConnect(ADHOC_GROUP);
+    if(ret < 0) {
+        log_error("Ad hoc: sceNetAdhocctlConnect failed: 0x%08X", (unsigned)ret);
+        snprintf(error_buf, sizeof(error_buf), "AD HOC ERROR %08X", (unsigned)ret);
+        error = error_buf;
+        return false;
+    }
+    log_info("Ad hoc: joining group %s", ADHOC_GROUP);
+    return true;
+}
+
+static void adhoc_close(void) {
+    psp_adhoc_socket_enable(false, NULL);
+    if(!adhoc_loaded) {
+        return;
+    }
+    sceNetAdhocctlDisconnect();
+    sceNetAdhocctlTerm();
+    sceNetAdhocTerm();
+    sceNetTerm();
+    sceUtilityUnloadNetModule(PSP_NET_MODULE_ADHOC);
+    sceUtilityUnloadNetModule(PSP_NET_MODULE_COMMON);
+    adhoc_loaded = false;
+    log_info("Ad hoc: stopped");
+}
+
+static bool adhoc_connect(void) {
+    // Ad hoc and infrastructure mode cannot run at the same time.
+    psp_wifi_close();
+    config_id = PSP_WIFI_ADHOC;
+    status = PSP_WIFI_CONNECTING;
+    connect_start = time_ms();
+    error = "";
+    if(!adhoc_start()) {
+        status = PSP_WIFI_FAILED;
+        return false;
+    }
+    return true;
+}
+
+static psp_wifi_status adhoc_poll(void) {
+    if(status != PSP_WIFI_CONNECTING && status != PSP_WIFI_CONNECTED) {
+        return status;
+    }
+    int state = 0;
+    if(sceNetAdhocctlGetState(&state) < 0) {
+        return status;
+    }
+    if(state != logged_state) {
+        // 0 disconnected, 1 in a group, 2 scanning, 3 game mode.
+        log_debug("Ad hoc: state %d after %u ms", state, (unsigned)(time_ms() - connect_start));
+        logged_state = state;
+    }
+    if(state == ADHOC_STATE_CONNECTED) {
+        if(status != PSP_WIFI_CONNECTED) {
+            uint8_t mac[6] = {0};
+            if(sceWlanGetEtherAddr(mac) < 0) {
+                sceNetGetLocalEtherAddr(mac);
+            }
+            psp_adhoc_socket_enable(true, mac);
+            // Shown as the console's address: the last four bytes of its MAC address.
+            snprintf(ip, sizeof(ip), "%u.%u.%u.%u", mac[2], mac[3], mac[4], mac[5]);
+            snprintf(broadcast_ip, sizeof(broadcast_ip), "255.255.255.255");
+            log_info("Ad hoc: in group %s after %u ms, address %s", ADHOC_GROUP, (unsigned)(time_ms() - connect_start),
+                     ip);
+            status = PSP_WIFI_CONNECTED;
+        }
+        return status;
+    }
+    if(status == PSP_WIFI_CONNECTED) {
+        log_warn("Ad hoc: left the group (state %d)", state);
+        psp_adhoc_socket_enable(false, NULL);
+        status = PSP_WIFI_FAILED;
+        error = "AD HOC CONNECTION LOST";
+        ip[0] = '\0';
+        broadcast_ip[0] = '\0';
+        return status;
+    }
+    if(time_ms() - connect_start > CONNECT_TIMEOUT_MS) {
+        log_warn("Ad hoc: timed out joining the group (state %d)", state);
+        sceNetAdhocctlDisconnect();
+        status = PSP_WIFI_FAILED;
+        error = "AD HOC TIMED OUT";
+    }
+    return status;
 }
 
 int psp_wifi_list_configs(psp_wifi_config *configs, int max) {
@@ -173,6 +319,14 @@ bool psp_wifi_connect(int id) {
         error = "WI-FI SWITCH IS OFF";
         return false;
     }
+    logged_state = -1;
+    if(id == PSP_WIFI_ADHOC) {
+        if(adhoc_loaded && config_id == PSP_WIFI_ADHOC &&
+           (status == PSP_WIFI_CONNECTED || status == PSP_WIFI_CONNECTING)) {
+            return true;
+        }
+        return adhoc_connect();
+    }
     if(!wifi_init()) {
         status = PSP_WIFI_FAILED;
         return false;
@@ -198,6 +352,9 @@ bool psp_wifi_connect(int id) {
 }
 
 psp_wifi_status psp_wifi_poll(void) {
+    if(adhoc_loaded) {
+        return adhoc_poll();
+    }
     if(!net_ready || (status != PSP_WIFI_CONNECTING && status != PSP_WIFI_CONNECTED)) {
         return status;
     }
@@ -256,6 +413,10 @@ int psp_wifi_config_id(void) {
     return config_id;
 }
 
+bool psp_wifi_is_adhoc(void) {
+    return adhoc_loaded;
+}
+
 const char *psp_wifi_ip(void) {
     return status == PSP_WIFI_CONNECTED ? ip : "";
 }
@@ -269,6 +430,7 @@ const char *psp_wifi_error(void) {
 }
 
 void psp_wifi_close(void) {
+    adhoc_close();
     if(net_ready) {
         sceNetApctlDisconnect();
         sceNetApctlTerm();
