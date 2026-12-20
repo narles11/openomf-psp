@@ -202,6 +202,10 @@ endif()
 if(NOT USE_ZIP)
     list(FILTER OPENOMF_SRC EXCLUDE REGEX "^src/vendored/zip/")
 endif()
+# PSP-only platform code (Wi-Fi).
+if(NOT PSP)
+    list(FILTER OPENOMF_SRC EXCLUDE REGEX "^src/platform/psp_")
+endif()
 
 # Remove all player plugin source code from OPENOMF_SRC
 list(FILTER OPENOMF_SRC EXCLUDE REGEX "^src/audio/backends/.*/")
@@ -598,8 +602,17 @@ else()
 endif()
 
 if(PSP)
+    # Works around the PSP SDK's recvmsg(), which reports 0 bytes received; see the file.
+    target_sources(openomf PRIVATE src/psp_recvmsg.c)
     # SDL2 and opusfile must appear before the PSP SDK libraries in the linker command.
+    # Every function used from one PSP system library (sceNetInet, sceGe, ...) must also be
+    # linked in one go: if a library is pulled in twice, its import table is split and the
+    # console (and PPSSPP) calls the wrong functions. So ENet and cglue (socket(), recvmsg())
+    # go first, and functions that are only asked for later in the link are requested here.
     target_link_libraries(openomf PRIVATE
+        "-Wl,${ENET_LIBRARY}" cglue
+        "-Wl,-u,sceNetInetRecv,-u,sceNetInetSend,-u,sceNetInetRecvfrom,-u,sceNetInetSendto"
+        "-Wl,-u,sceGeEdramGetSize,-u,sceGeGetCmd,-u,sceGeGetMtx,-u,sceGeListDeQueue,-u,sceDisplayWaitVblankStartCB"
         pspvram pspvfpu psphprm pspgu pspge pspdisplay pspctrl pspaudio pspnet
         pspnet_inet pspnet_resolver pspnet_apctl pspwlan psppower pspdebug
     )
