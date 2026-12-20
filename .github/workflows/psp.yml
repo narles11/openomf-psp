@@ -2,9 +2,16 @@ name: PSP
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Publish a GitHub release with this tag (e.g. psp-v0.1.0). Leave empty to only build.'
+        required: false
+        default: ''
   push:
     branches:
       - master
+    tags:
+      - 'psp-v*'
   pull_request:
 
 jobs:
@@ -67,3 +74,38 @@ jobs:
           path: build/psp/openomf-psp.zip
           archive: false
           if-no-files-found: error
+
+  release:
+    name: Publish PSP release
+    needs: psp
+    if: inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/psp-v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download PSP game
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          find dist -maxdepth 4 | head -n 20
+          zip_path=$(find dist -name 'openomf-psp.zip' -type f | head -n 1)
+          if [ -n "$zip_path" ]; then
+            mv "$zip_path" "openomf-$TAG.zip"
+          else
+            # download-artifact unpacks the zip, so pack the PSP folder again.
+            psp_dir=$(find dist -type d -name PSP | head -n 1)
+            test -s "$psp_dir/GAME/OpenOMF/EBOOT.PBP"
+            (cd "$(dirname "$psp_dir")" && zip -qr "$GITHUB_WORKSPACE/openomf-$TAG.zip" PSP)
+          fi
+          unzip -l "openomf-$TAG.zip" | grep -q 'PSP/GAME/OpenOMF/EBOOT.PBP'
+          gh release create "$TAG" "openomf-$TAG.zip" \
+            --target "$GITHUB_SHA" \
+            --title "OpenOMF for PSP ${TAG#psp-} (test build)" \
+            --notes-file packaging/psp/RELEASE_NOTES.md \
+            --prerelease
