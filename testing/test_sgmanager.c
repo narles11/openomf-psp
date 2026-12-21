@@ -8,12 +8,20 @@
 #include "utils/allocator.h"
 #include "utils/log.h"
 #include "utils/path.h"
-#include <SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static path tmp_dir;
 static path config_file;
+
+static void set_env(const char *name, const char *value) {
+#if defined(_WIN32) || defined(WIN32)
+    _putenv_s(name, value); // SDL_setenv() does not change what getenv() returns here.
+#else
+    setenv(name, value, 1);
+#endif
+}
 
 static path save_file(const char *name) {
     path p = get_save_directory();
@@ -76,10 +84,14 @@ int sgmanager_suite_init(void) {
     if(!path_create_tmpdir(&tmp_dir)) {
         return 1;
     }
-    SDL_setenv("OPENOMF_STATE_PATH", path_c(&tmp_dir), 1);
-    SDL_setenv("OPENOMF_CONFIG_PATH", path_c(&tmp_dir), 1);
+    set_env("OPENOMF_STATE_PATH", path_c(&tmp_dir));
+    set_env("OPENOMF_CONFIG_PATH", path_c(&tmp_dir));
     // This fails without the game files, but the directory for saved games is set before those are looked up.
     resource_path_init();
+    const path state = get_state_dir();
+    if(strcmp(path_c(&state), path_c(&tmp_dir)) != 0) {
+        return 1;
+    }
     config_file = tmp_dir;
     path_append(&config_file, "openomf.conf");
     FILE *fp = fopen(path_c(&config_file), "wb");
@@ -91,8 +103,7 @@ int sgmanager_suite_init(void) {
         return 1;
     }
     settings_load();
-    const path state = get_state_dir();
-    return strcmp(path_c(&state), path_c(&tmp_dir)) == 0 ? 0 : 1;
+    return 0;
 }
 
 int sgmanager_suite_free(void) {
