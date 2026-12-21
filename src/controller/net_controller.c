@@ -27,6 +27,10 @@
 #else
 #define NET_GUESS_TOLERANCE 2
 #endif
+#ifdef __PSP__
+// How long to wait for a heartbeat's answer before sending another, in ticks.
+#define NET_HB_RESEND_TICKS 50
+#endif
 // details of the start handshake, for debugging
 #define NET_SYNC_LOG log_debug
 
@@ -37,6 +41,7 @@ typedef struct {
     int id;
     uint32_t last_hb;
     uint32_t outstanding_hb;
+    uint32_t last_hb_sent; // tick our last heartbeat went out (PSP pacing)
     int disconnected;
     int rttbuf[100];
     int rttpos;
@@ -1234,8 +1239,19 @@ int net_controller_tick(controller *ctrl, uint32_t ticks0, ctrl_event **ev) {
         tick_interval = 20;
     }
 
-    if((data->last_hb == 0 || ticks - data->last_hb > tick_interval) || !data->outstanding_hb) {
+#ifdef __PSP__
+    // A heartbeat goes out at most every tick_interval ticks, and while one is unanswered it is only sent again
+    // after NET_HB_RESEND_TICKS. Otherwise, once the round trip is longer than tick_interval (as over ad hoc, ~120
+    // ms), one goes out on every tick and each is answered: more packets than the PSP's ad hoc radio carries. They
+    // queue up, the round trip grows to seconds, and the consoles never agree to start.
+    bool send_hb = data->last_hb_sent == 0 || ticks - data->last_hb_sent > NET_HB_RESEND_TICKS ||
+                   (!data->outstanding_hb && ticks - data->last_hb_sent >= tick_interval);
+#else
+    bool send_hb = (data->last_hb == 0 || ticks - data->last_hb > tick_interval) || !data->outstanding_hb;
+#endif
+    if(send_hb) {
         data->outstanding_hb = 1;
+        data->last_hb_sent = ticks;
         if(peer) {
             ENetPacket *packet;
             serial hb_serial;
@@ -1402,6 +1418,7 @@ void net_controller_create(controller *ctrl, ENetHost *host, ENetPeer *peer, ENe
     data->lobby = lobby; // this is null in a peer-to-peer game
     data->last_hb = 0;
     data->outstanding_hb = 0;
+    data->last_hb_sent = 0;
     data->disconnected = 0;
     data->rttpos = 0;
     data->tick_offset = 0;

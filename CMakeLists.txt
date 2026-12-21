@@ -614,8 +614,16 @@ if(PSP)
         "-Wl,-u,sceNetInetRecv,-u,sceNetInetSend,-u,sceNetInetRecvfrom,-u,sceNetInetSendto"
         "-Wl,-u,sceGeEdramGetSize,-u,sceGeGetCmd,-u,sceGeGetMtx,-u,sceGeListDeQueue,-u,sceDisplayWaitVblankStartCB"
         pspvram pspvfpu psphprm pspgu pspge pspdisplay pspctrl pspaudio pspnet
-        pspnet_inet pspnet_resolver pspnet_apctl pspwlan psppower pspdebug
+        pspnet_inet pspnet_resolver pspnet_apctl pspnet_adhoc pspnet_adhocctl pspwlan psppower pspdebug
     )
+    # Ad hoc play: ENet's socket functions go through src/platform/psp_adhoc_socket.c, which
+    # passes them on to ENet unless ad hoc mode is on.
+    foreach(fn enet_socket_create enet_socket_bind enet_socket_get_address enet_socket_set_option
+               enet_socket_get_option enet_socket_send enet_socket_receive enet_socket_wait
+               enet_socket_shutdown enet_socket_destroy enet_address_set_host_ip enet_address_set_host
+               enet_address_get_host_ip)
+        target_link_options(openomf PRIVATE "-Wl,--wrap=${fn}")
+    endforeach()
     if(NOT OMF_PSP_ICON_PATH)
         set(OMF_PSP_ICON_PATH "${CMAKE_CURRENT_BINARY_DIR}/icon0.png" CACHE FILEPATH "Existing PSP EBOOT icon" FORCE)
     endif()

@@ -41,9 +41,17 @@ So far this has only been tested with two PSPs in the PPSSPP emulator, which
 reach the pilot selection screen together. Reports from real consoles are
 very welcome.
 
+## Two-player ad hoc play (no router)
+
+Two PSPs near each other can also fight without a router. On the NETWORK PLAY
+screen, press left/right next to WI-FI until it shows AD HOC on both PSPs, and
+wait for AD HOC READY. Then one player picks START SERVER and the other picks
+CONNECT TO SERVER, as above. The PSP's WLAN switch must be on.
+
+This has been tested between a PSP Go and a PS Vita running Adrenaline.
+
 ## Known limits
 
-- Network play needs a Wi-Fi router. Direct console-to-console play (ad hoc)
-  and internet play are not supported yet.
+- Internet play is not supported yet.
 - Two players on one PSP is not supported.
 - Settings are saved to `PSP/GAME/OpenOMF/OpenOMF/openomf.conf`.

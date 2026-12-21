@@ -54,7 +54,7 @@ to `build/psp/openomf-psp.zip`. To test, copy
 ## Network play over Wi-Fi (router)
 
 Two consoles on the same Wi-Fi network can fight each other with NETWORK PLAY.
-Ad hoc (console to console, no router) is not supported yet.
+For ad hoc play (console to console, no router), see the next section.
 
 1. On each console, save a Wi-Fi connection in the console's own
    Settings > Network Settings > Infrastructure Mode.
@@ -85,3 +85,27 @@ Two PSP SDK problems affect networking, and the build works around both
 
 Tested in PPSSPP: two emulated PSPs join the (emulated) Wi-Fi, the joining one
 finds the host by itself, and both reach the network pilot selection screen.
+
+## Network play over ad hoc (no router)
+
+The last choice next to WI-FI on the NETWORK PLAY screen is AD HOC. Picking it
+on both consoles puts them in the same ad hoc group (`OMF2097`); START SERVER
+and CONNECT TO SERVER then work as above, and joining finds the host by itself.
+
+Underneath, nothing above the sockets changes. The link step redirects ENet's
+socket and address functions (`-Wl,--wrap=...`, see `CMakeLists.txt`) to
+`src/platform/psp_adhoc_socket.c`. While ad hoc is off it passes every call on
+to ENet. While it is on, sockets are the PSP's ad hoc datagram (PDP) sockets,
+which send to a MAC address instead of an IP address: each console gets an
+address that looks like an IP address, made from the last four bytes of its
+MAC address, and `255.255.255.255` reaches the whole group. `psp_wifi.c` starts
+and stops ad hoc mode; ad hoc and Wi-Fi (infrastructure) cannot run at once.
+
+Tested in PPSSPP with two instances (`--instance 1 --adhoc-server` and
+`--instance 2`), and between a PSP Go and a PS Vita running Adrenaline: the
+joining one finds the host and a match is played.
+
+The ad hoc radio carries far fewer packets than a router. Sending too many does
+not fail: they queue up and the round trip grows to seconds. So the shim sends
+everything for one place as one packet, and `net_controller.c` paces its
+heartbeats on the PSP.

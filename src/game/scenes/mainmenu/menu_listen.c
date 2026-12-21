@@ -124,6 +124,23 @@ void menu_listen_tick(component *c) {
     }
 }
 
+#ifdef __PSP__
+// Drops a connection that was made but never got to the match: the network controller owns the
+// connection, and would otherwise keep it (and its port) open after leaving this screen.
+static void menu_listen_drop_network_players(game_state *gs) {
+    for(int i = 0; i < 2; i++) {
+        game_player *p = game_state_get_player(gs, i);
+        controller *old = game_player_get_ctrl(p);
+        if(old != NULL && old->type == CTRL_TYPE_NETWORK) {
+            controller *fresh = omf_calloc(1, sizeof(controller));
+            controller_init(fresh, gs);
+            fresh->har_obj_id = old->har_obj_id;
+            game_player_set_ctrl(p, fresh);
+        }
+    }
+}
+#endif
+
 void menu_listen_cancel(component *c, void *userdata) {
     menu_finish(component_get_parent(c));
 
@@ -132,6 +149,11 @@ void menu_listen_cancel(component *c, void *userdata) {
     if(local->host && !local->controllers_created) {
         enet_host_destroy(local->host);
     }
+#ifdef __PSP__
+    if(local->controllers_created) {
+        menu_listen_drop_network_players(local->s->gs);
+    }
+#endif
     local->controllers_created = 0;
     local->host = NULL;
     nat_free(&local->nat);
@@ -226,7 +248,7 @@ component *menu_listen_create(scene *s) {
     enet_socket_set_option(local->host->socket, ENET_SOCKOPT_REUSEADDR, 1);
 #ifdef __PSP__
     local->host->intercept = lan_host_intercept;
-    {
+    if(!psp_wifi_is_adhoc()) {
         // ENet asks for 256 KB send and receive buffers, more than the PSP's whole network memory.
         // Ask for less, and log what the socket ends up with.
         int rcv = 0, snd = 0;
@@ -242,7 +264,10 @@ component *menu_listen_create(scene *s) {
     lan_announce_start(&local->lan, address.port, psp_wifi_broadcast_ip(), local->host->socket);
     lan_host_intercept_set_announcer(&local->lan);
     lan_announce_set_game_host(&local->lan, local->host);
-    lan_announce_sweep(&local->lan, psp_wifi_ip(), psp_wifi_broadcast_ip());
+    if(!psp_wifi_is_adhoc()) {
+        // In ad hoc mode every console hears a broadcast, so there is no need to introduce this one.
+        lan_announce_sweep(&local->lan, psp_wifi_ip(), psp_wifi_broadcast_ip());
+    }
 #endif
 
     // Create the menu
@@ -258,7 +283,9 @@ component *menu_listen_create(scene *s) {
     }
 #ifdef __PSP__
     // Show this console's address, which the other player can enter if their console does not find this game.
-    if(psp_wifi_ip()[0]) {
+    if(psp_wifi_is_adhoc()) {
+        snprintf(buf, sizeof(buf), "WAITING FOR A PLAYER\n\nAD HOC");
+    } else if(psp_wifi_ip()[0]) {
         snprintf(buf, sizeof(buf), "WAITING FOR A PLAYER\n\n%s PORT %d", psp_wifi_ip(), address.port);
     }
 #endif
