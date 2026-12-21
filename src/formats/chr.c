@@ -323,14 +323,14 @@ int sd_chr_save(const sd_chr_file *chr, const path *filename) {
     chr->photo->width--;
     chr->photo->height--;
 
-    if(SD_SUCCESS != sd_sprite_save(w, chr->photo)) {
-        return SD_FILE_WRITE_ERROR;
-    }
+    const int photo_ret = sd_sprite_save(w, chr->photo);
     chr->photo->width++;
     chr->photo->height++;
 
     // Close & return
-    sd_writer_close(w);
+    if(!sd_writer_close(w) || photo_ret != SD_SUCCESS) {
+        return SD_FILE_WRITE_ERROR;
+    }
     return SD_SUCCESS;
 }
 
