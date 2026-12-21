@@ -37,9 +37,7 @@ Two PSPs on the same Wi-Fi network (the same router) can fight each other.
    itself. If it doesn't, type in the address shown on the first PSP with the
    d-pad (up/down changes a character, left/right moves), then pick CONNECT.
 
-So far this has only been tested with two PSPs in the PPSSPP emulator, which
-reach the pilot selection screen together. Reports from real consoles are
-very welcome.
+This has been tested between a PSP Go and a PS Vita running Adrenaline.
 
 ## Two-player ad hoc play (no router)
 
