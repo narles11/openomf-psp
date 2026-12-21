@@ -11,8 +11,11 @@ is why the PSP build uses the standard palette (`USE_EXTENDED_PALETTE=OFF`; the
 1024-colour palette is only for mods). A frame that needs colours past the
 first 256 is sent as full colours instead. With the default `aspect` setting the
 picture keeps its 4:3 shape (362x272 with black side bars); `aspect=1`
-stretches it. `scaling_mode=1` turns on bilinear filtering. Every 300 frames
-the renderer logs its average time per frame.
+stretches it. `scaling_mode=1` turns on bilinear filtering. The renderer
+keeps its average time per frame for every 300 frames in memory, and writes the
+last 30 minutes of them to the log when the game closes (HOME > Quit). It does
+not write them during play, because writing to the Memory Stick can make a fight
+stutter.
 
 Settings are saved to `PSP/GAME/OpenOMF/OpenOMF/openomf.conf` (`USE_CONFUSE=ON`),
 so the game remembers the last tournament pilot and the display options.

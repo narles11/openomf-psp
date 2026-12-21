@@ -18,10 +18,13 @@
 #include <pspthreadman.h>
 #include <psputils.h>
 #pragma GCC diagnostic pop
+#include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "utils/allocator.h"
 #include "utils/log.h"
+#include "utils/miscmath.h"
 #include "video/enums.h"
 #include "video/renderers/psp/soft_compositor.h"
 #include "video/renderers/renderer.h"
@@ -39,7 +42,9 @@
 
 #define STRIP_W 64 // Draw the screen in vertical strips; narrow strips use the GE texture cache well.
 #define DISPLAY_LIST_SIZE (64 * 1024)
-#define STATS_FRAMES 300 // Log frame timings every 300 frames (5 seconds at 60 frames per second).
+#define STATS_FRAMES 300u      // Average the timings over 300 frames (5 seconds at 60 frames per second).
+#define STATS_REPORTS 360u     // Keep this many averages (30 minutes); older ones are dropped.
+#define STATS_REPORT_CHARS 420 // Room for one line of write_stats().
 
 typedef struct psp_vertex {
     unsigned short u, v;
@@ -76,6 +81,21 @@ typedef struct psp_context {
     int draw_index;       ///< The VRAM buffer the GE draws the next frame into
     unsigned flip_vcount; ///< Screen refresh count when the last frame was queued for display
 } psp_context;
+
+/** Averages over STATS_FRAMES frames, see psp_context for what they mean. */
+typedef struct stats_report {
+    time_t when;
+    unsigned fps, frame_us, frame_max_us, late;
+    unsigned game_us, music_us, convert_us;
+    unsigned draw_us, resolve_us, gpu_us, wait_us;
+    unsigned path_draws[SOFT_DRAW_PATH_COUNT];
+    unsigned path_pixels[SOFT_DRAW_PATH_COUNT];
+    unsigned path_us[SOFT_DRAW_PATH_COUNT];
+    unsigned fx_rows;
+} stats_report;
+
+static stats_report stats_reports[STATS_REPORTS];
+static unsigned stats_report_count; ///< Reports collected so far; the newest STATS_REPORTS are kept
 
 // Kept by the SDL audio backend.
 extern volatile unsigned psp_audio_music_us;
@@ -171,8 +191,43 @@ static bool reset_context_with(void *userdata, const video_mode *mode) {
     return true;
 }
 
+/** Write the timings kept by collect_stats() to the log, all in one go: the log is synced after every message. */
+static void write_stats(void) {
+    const unsigned count = umin2(stats_report_count, STATS_REPORTS);
+    if(count == 0) {
+        return;
+    }
+    const size_t size = (size_t)count * STATS_REPORT_CHARS;
+    char *text = omf_malloc(size);
+    size_t used = 0;
+    text[0] = '\0';
+    for(unsigned i = stats_report_count - count; i != stats_report_count && used < size; i++) {
+        const stats_report *r = &stats_reports[i % STATS_REPORTS];
+        char when[16];
+        strftime(when, sizeof(when), "%H:%M:%S", localtime(&r->when));
+        const int len =
+            snprintf(text + used, size - used,
+                     "\n%s frame %u us (%u fps), longest %u, late %u of %u; game %u, music %u, sound conversion %u; "
+                     "sprites %u, colours %u, GE %u, waiting %u; fast %u (%u px, %u us), effects %u (%u px, %u us), "
+                     "shadow %u (%u px, %u us), effect rows %u",
+                     when, r->frame_us, r->fps, r->frame_max_us, r->late, STATS_FRAMES, r->game_us, r->music_us,
+                     r->convert_us, r->draw_us, r->resolve_us, r->gpu_us, r->wait_us, r->path_draws[SOFT_DRAW_FAST],
+                     r->path_pixels[SOFT_DRAW_FAST], r->path_us[SOFT_DRAW_FAST], r->path_draws[SOFT_DRAW_EFFECTS],
+                     r->path_pixels[SOFT_DRAW_EFFECTS], r->path_us[SOFT_DRAW_EFFECTS], r->path_draws[SOFT_DRAW_SHADOW],
+                     r->path_pixels[SOFT_DRAW_SHADOW], r->path_us[SOFT_DRAW_SHADOW], r->fx_rows);
+        if(len < 0) {
+            break;
+        }
+        used += (size_t)len;
+    }
+    log_info("PSP timings, averages in microseconds per frame, one line for every %u frames:%s", STATS_FRAMES, text);
+    omf_free(text);
+    stats_report_count = 0;
+}
+
 static void close_context(void *userdata) {
     psp_context *ctx = userdata;
+    write_stats();
     soft_compositor_close(&ctx->compositor);
     sceGuDisplay(GU_FALSE);
     sceGuTerm();
@@ -264,29 +319,36 @@ static void take_screenshot(psp_context *ctx) {
     omf_free(colors);
 }
 
-static void log_stats(psp_context *ctx) {
+/**
+ * Every STATS_FRAMES frames, keep the timings in memory. Writing them to the Memory Stick can take long enough to
+ * make a fight stutter, so write_stats() does that when the game closes.
+ */
+static void collect_stats(psp_context *ctx) {
     if(++ctx->stats_frames < STATS_FRAMES) {
         return;
     }
     const unsigned n = ctx->stats_frames;
-    const unsigned music_us = psp_audio_music_us;
-    const unsigned convert_us = psp_audio_convert_us;
+    stats_report *r = &stats_reports[stats_report_count++ % STATS_REPORTS];
+    r->when = time(NULL);
+    r->fps = ctx->stats_frame_us ? 1000000u * n / ctx->stats_frame_us : 0;
+    r->frame_us = ctx->stats_frame_us / n;
+    r->frame_max_us = ctx->stats_frame_max_us;
+    r->late = ctx->stats_late;
+    r->game_us = ctx->stats_game_us / n;
+    r->music_us = psp_audio_music_us / n;
+    r->convert_us = psp_audio_convert_us / n;
+    r->draw_us = ctx->stats_draw_us / n;
+    r->resolve_us = ctx->stats_resolve_us / n;
+    r->gpu_us = ctx->stats_gpu_us / n;
+    r->wait_us = ctx->stats_wait_us / n;
+    r->fx_rows = ctx->stats_fx_rows / n;
+    for(int i = 0; i < SOFT_DRAW_PATH_COUNT; i++) {
+        r->path_draws[i] = ctx->stats_path_draws[i] / n;
+        r->path_pixels[i] = ctx->stats_path_pixels[i] / n;
+        r->path_us[i] = ctx->stats_path_us[i] / n;
+    }
     psp_audio_music_us = 0;
     psp_audio_convert_us = 0;
-    log_info("PSP frames: %u us average (%u fps), longest %u us, %u of %u missed a screen refresh; "
-             "game %u us; music %u us, sound conversion %u us",
-             ctx->stats_frame_us / n, ctx->stats_frame_us ? 1000000u * n / ctx->stats_frame_us : 0,
-             ctx->stats_frame_max_us, ctx->stats_late, n, ctx->stats_game_us / n, music_us / n, convert_us / n);
-    log_info("PSP renderer, average per frame: sprites %u us, colours %u us, GE %u us, waiting for screen %u us",
-             ctx->stats_draw_us / n, ctx->stats_resolve_us / n, ctx->stats_gpu_us / n, ctx->stats_wait_us / n);
-    log_info("PSP renderer, sprites per frame: fast %u (%u px, %u us), effects %u (%u px, %u us), "
-             "shadow %u (%u px, %u us), skipped %u; rows with effects %u",
-             ctx->stats_path_draws[SOFT_DRAW_FAST] / n, ctx->stats_path_pixels[SOFT_DRAW_FAST] / n,
-             ctx->stats_path_us[SOFT_DRAW_FAST] / n, ctx->stats_path_draws[SOFT_DRAW_EFFECTS] / n,
-             ctx->stats_path_pixels[SOFT_DRAW_EFFECTS] / n, ctx->stats_path_us[SOFT_DRAW_EFFECTS] / n,
-             ctx->stats_path_draws[SOFT_DRAW_SHADOW] / n, ctx->stats_path_pixels[SOFT_DRAW_SHADOW] / n,
-             ctx->stats_path_us[SOFT_DRAW_SHADOW] / n, ctx->stats_path_draws[SOFT_DRAW_SKIPPED] / n,
-             ctx->stats_fx_rows / n);
     ctx->stats_frames = 0;
     ctx->stats_draw_us = 0;
     ctx->stats_resolve_us = 0;
@@ -399,7 +461,7 @@ static void render_finish(void *userdata) {
     }
     ctx->stats_last_vcount = vcount;
     ctx->last_frame_end = t3;
-    log_stats(ctx);
+    collect_stats(ctx);
 }
 
 static void render_area_prepare(void *userdata, const irect *area) {
