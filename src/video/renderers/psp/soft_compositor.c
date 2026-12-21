@@ -15,6 +15,9 @@
 // larger index, because indexes only grow up to palette_limit, and callers pass at most 255.
 #define INDEX_STORE_MAX ((sizeof(vga_pixel) == 1) ? 255 : INDEX_MAX)
 
+// Sprites with at least this many pixels are worth a table of remap values.
+#define REMAP_TABLE_MIN_PIXELS 512
+
 // Layout of the packed fx word.
 #define FX_REMAP_MASK 0x000000FFu
 #define FX_TRANSL_SHIFT 8
@@ -62,7 +65,9 @@ void soft_compositor_init(soft_compositor *c) {
     for(int i = 0; i < 256; i++) {
         volatile float stored = (float)(i * 257) * (1.0f / 65535.0f);
         volatile float scaled = stored * 255.0f;
-        c->remap_decode[i] = (uint8_t)(int)scaled;
+        const int decoded = (int)scaled;
+        c->remap_row[i] = (uint8_t)(decoded % VGA_REMAP_COUNT);
+        c->remap_rounds[i] = (uint8_t)(decoded / VGA_REMAP_COUNT);
     }
 
     // Opaque black palette until the game sets one.
@@ -373,6 +378,45 @@ soft_draw_path soft_compositor_draw(soft_compositor *c, const surface *src, cons
         return SOFT_DRAW_SHADOW;
     }
 
+    // Big see-through panels (the menu backgrounds): every texel of the same value writes the same remap value,
+    // so work those out once instead of for every pixel.
+    if(sizeof(vga_pixel) == 1 && mode == BLEND_REMAP && !decimate && !(options & SPRITE_SHADOW) &&
+       (x1 - x0) * (y1 - y0) >= REMAP_TABLE_MIN_PIXELS) {
+        const int transparent = src->transparent;
+        uint8_t remap_values[256];
+        for(int i = 0; i < 256; i++) {
+            int index = i;
+            if(index <= palette_limit) {
+                index = clamp_int(index + palette_offset, 0, palette_limit);
+            }
+            if(options & SPRITE_REMAP) {
+                index = remap_lookup(c, remap_offset, index);
+            }
+            remap_values[i] = (uint8_t)handle(index, remap_offset, remap_rounds, options).remap;
+        }
+        for(int y = y0; y < y1; y++) {
+            int sy = (dst->h == src_h) ? (y - dst->y) : ((2 * (y - dst->y) + 1) * src_h) / (2 * dst->h);
+            if(flip_v) {
+                sy = src_h - 1 - sy;
+            }
+            const vga_pixel *src_row = src->data + sy * src_w;
+            uint32_t *dst_fx = c->fx + y * NATIVE_W;
+            uint32_t any_fx = 0;
+            for(int x = x0; x < x1; x++) {
+                const int v = src_row[sx_map[x]];
+                if(v != transparent) {
+                    const uint32_t fx = (dst_fx[x] & ~FX_REMAP_MASK) | remap_values[v & 0xFF];
+                    dst_fx[x] = fx;
+                    any_fx |= fx;
+                }
+            }
+            if(any_fx != 0) {
+                c->row_fx[y] = true;
+            }
+        }
+        return SOFT_DRAW_EFFECTS;
+    }
+
     for(int y = y0; y < y1; y++) {
         int sy = (dst->h == src_h) ? (y - dst->y) : ((2 * (y - dst->y) + 1) * src_h) / (2 * dst->h);
         if(flip_v) {
@@ -430,7 +474,6 @@ static inline int palette_brightness(const soft_compositor *c, int index) {
  * Indexes outside the palette are returned as they are; they show as black.
  */
 static inline int resolve_pixel(const soft_compositor *c, int idx, uint32_t fx, bool credits) {
-    const int remap_enc = c->remap_decode[fx & FX_REMAP_MASK];
     int translucent = (int)((fx & FX_TRANSL_MASK) >> FX_TRANSL_SHIFT);
     const int idx_add = add_value((int)((fx & FX_ADD_MASK) >> FX_ADD_SHIFT));
 
@@ -438,8 +481,8 @@ static inline int resolve_pixel(const soft_compositor *c, int idx, uint32_t fx, 
         return idx + idx_add;
     }
 
-    const int remap_row = remap_enc % 19;
-    const int remap_rounds = remap_enc / 19;
+    const int remap_row = c->remap_row[fx & FX_REMAP_MASK];
+    const int remap_rounds = c->remap_rounds[fx & FX_REMAP_MASK];
     idx += idx_add;
     if(translucent > 0) {
         translucent -= 1;
@@ -484,6 +527,33 @@ bool soft_compositor_resolve_indexed(soft_compositor *c, uint8_t *out, int strid
         }
         const uint32_t *fx = c->fx + y * NATIVE_W;
         uint32_t any_fx = 0;
+        if(sizeof(vga_pixel) == 1 && !credits) {
+            // With 8-bit indexes every remap result is a valid index, so pixels that are only remapped (or have no
+            // effect at all) need no range checks.
+            for(int x = 0; x < NATIVE_W; x++) {
+                const uint32_t f = fx[x];
+                int idx = src[x];
+                if(f != 0) {
+                    any_fx |= f;
+                    if(f <= FX_REMAP_MASK) {
+                        const vga_pixel *table = c->remaps.tables[c->remap_row[f]].data;
+                        for(int rounds = c->remap_rounds[f]; rounds > 0; rounds--) {
+                            idx = table[idx];
+                        }
+                    } else {
+                        idx = resolve_pixel(c, idx, f, false);
+                        if(idx < 0 || idx >= limit) {
+                            return false;
+                        }
+                    }
+                }
+                dst[x] = (uint8_t)idx;
+            }
+            if(any_fx == 0) {
+                c->row_fx[y] = false; // Every effect in the row was drawn over.
+            }
+            continue;
+        }
         for(int x = 0; x < NATIVE_W; x++) {
             any_fx |= fx[x];
             const int idx = (fx[x] == 0) ? src[x] : resolve_pixel(c, src[x], fx[x], credits);

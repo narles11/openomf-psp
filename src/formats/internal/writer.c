@@ -1,3 +1,6 @@
+#ifdef __PSP__
+#include <unistd.h>
+#endif
 #include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -30,9 +33,23 @@ int sd_writer_errno(const sd_writer *writer) {
     return writer->std_errno;
 }
 
-void sd_writer_close(sd_writer *writer) {
-    fclose(writer->handle);
+int sd_writer_close(sd_writer *writer) {
+    // Writes are buffered, so a full disk may only show up here.
+    int ok = writer->std_errno == 0 && !ferror(writer->handle);
+    if(fflush(writer->handle) != 0) {
+        ok = 0;
+    }
+#ifdef __PSP__
+    // Make sure the data has reached the Memory Stick.
+    if(fsync(fileno(writer->handle)) != 0) {
+        ok = 0;
+    }
+#endif
+    if(fclose(writer->handle) != 0) {
+        ok = 0;
+    }
     omf_free(writer);
+    return ok;
 }
 
 long sd_writer_pos(sd_writer *writer) {
