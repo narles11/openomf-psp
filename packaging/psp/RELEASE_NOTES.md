@@ -48,8 +48,7 @@ screen, press left/right next to WI-FI until it shows AD HOC on both PSPs, and
 wait for AD HOC READY. Then one player picks START SERVER and the other picks
 CONNECT TO SERVER, as above. The PSP's WLAN switch must be on.
 
-This has been tested in the PPSSPP emulator. Whether it works under Adrenaline
-on a PS Vita is not known yet.
+This has been tested between a PSP Go and a PS Vita running Adrenaline.
 
 ## Known limits
 

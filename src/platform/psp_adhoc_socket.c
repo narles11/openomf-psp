@@ -13,7 +13,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "platform/time.h"
 #include "utils/log.h"
 
 // ENet's own functions, which the linker renames when it redirects calls here.
@@ -66,8 +65,6 @@ static const uint8_t BATCH_MAGIC[2] = {0x0A, 0xDB};
 // The PSP's send queue is full for now.
 #define NET_ERROR_NO_SPACE 0x80410001
 #define SEND_RETRIES 3
-// How often to write each socket's traffic to the log.
-#define STATS_INTERVAL_MS 10000
 // Ports given to sockets bound to port 0.
 #define EPHEMERAL_FIRST 50000
 #define EPHEMERAL_COUNT 10000
@@ -76,11 +73,6 @@ typedef struct {
     bool used;
     int pdp;             // the PSP's id for the ad hoc socket, or -1 until it is opened
     unsigned short port; // our port, or 0 until bound
-    // Traffic since the socket was opened, for the log.
-    unsigned sent, send_failed, received, receive_failed;
-    unsigned last_send_error, last_receive_error;
-    unsigned logged_sent, logged_received;
-    unsigned datagrams_sent; // before batching, for the log
     // Datagrams waiting to go out together, all to one place.
     uint8_t out[BATCH_MAX];
     size_t out_len;
@@ -103,7 +95,6 @@ static int known_next = 0;
 static unsigned next_ephemeral = 0;
 static int send_errors = 0;
 static int receive_errors = 0;
-static uint64_t stats_logged_ms = 0;
 
 static const uint8_t BROADCAST_MAC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
@@ -193,30 +184,6 @@ uint32_t psp_adhoc_socket_own_host(void) {
     return mac_to_host(own_mac);
 }
 
-static void log_traffic(const shim_socket *s) {
-    log_info("Ad hoc: port %u sent %u packets holding %u (failed %u, last error %08X), received %u (failed %u, last "
-             "error %08X)",
-             s->port, s->sent, s->datagrams_sent, s->send_failed, s->last_send_error, s->received, s->receive_failed,
-             s->last_receive_error);
-}
-
-// Every few seconds, writes the traffic of each socket that had any since last time.
-static void log_traffic_now_and_then(void) {
-    uint64_t now = time_ms();
-    if(now - stats_logged_ms < STATS_INTERVAL_MS) {
-        return;
-    }
-    stats_logged_ms = now;
-    for(int i = 0; i < SHIM_MAX; i++) {
-        shim_socket *s = &shims[i];
-        if(s->used && s->pdp >= 0 && (s->sent != s->logged_sent || s->received != s->logged_received)) {
-            log_traffic(s);
-            s->logged_sent = s->sent;
-            s->logged_received = s->received;
-        }
-    }
-}
-
 ENetSocket __wrap_enet_socket_create(ENetSocketType type) {
     if(!enabled) {
         return __real_enet_socket_create(type);
@@ -288,13 +255,9 @@ static void batch_flush(shim_socket *s) {
     }
     if(ret < 0) {
         // Treat it as lost on the way: ENet sends again what matters.
-        s->send_failed++;
-        s->last_send_error = (unsigned)ret;
         if(send_errors++ < 5) {
             log_warn("Ad hoc: sending to port %u failed: 0x%08X", s->out_port, (unsigned)ret);
         }
-    } else {
-        s->sent++;
     }
     s->out_len = 0;
 }
@@ -343,7 +306,6 @@ int __wrap_enet_socket_send(ENetSocket socket, const ENetAddress *address, const
         memcpy(s->out + s->out_len, buffers[i].data, buffers[i].dataLength);
         s->out_len += buffers[i].dataLength;
     }
-    s->datagrams_sent++;
     return (int)len;
 }
 
@@ -377,7 +339,6 @@ int __wrap_enet_socket_receive(ENetSocket socket, ENetAddress *address, ENetBuff
     }
     // Whatever was sent since the last look goes out now, one packet for each place.
     batch_flush_all();
-    log_traffic_now_and_then();
     for(;;) {
         int len = batch_next(s, address, &buffers[0]);
         if(len >= 0) {
@@ -390,8 +351,6 @@ int __wrap_enet_socket_receive(ENetSocket socket, ENetAddress *address, ENetBuff
         int ret = sceNetAdhocPdpRecv(s->pdp, s->in_mac, &port, s->in, &got, 0, 1);
         if(ret < 0) {
             if((unsigned)ret != ADHOC_ERROR_WOULD_BLOCK) {
-                s->receive_failed++;
-                s->last_receive_error = (unsigned)ret;
                 if(receive_errors++ < 5) {
                     log_warn("Ad hoc: receiving on port %u failed: 0x%08X", s->port, (unsigned)ret);
                 }
@@ -404,7 +363,6 @@ int __wrap_enet_socket_receive(ENetSocket socket, ENetAddress *address, ENetBuff
         if(got < 2 || memcmp(s->in, BATCH_MAGIC, 2) != 0) {
             continue; // not from this game (or from an older version of it)
         }
-        s->received++;
         remember_mac(s->in_mac);
         s->in_len = (size_t)got;
         s->in_pos = 2;
@@ -444,7 +402,7 @@ void __wrap_enet_socket_destroy(ENetSocket socket) {
     if(s->pdp >= 0) {
         batch_flush(s);
         sceNetAdhocPdpDelete(s->pdp, 0);
-        log_traffic(s);
+        log_debug("Ad hoc: closed port %u", s->port);
     }
     s->used = false;
     s->pdp = -1;

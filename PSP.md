@@ -102,4 +102,10 @@ MAC address, and `255.255.255.255` reaches the whole group. `psp_wifi.c` starts
 and stops ad hoc mode; ad hoc and Wi-Fi (infrastructure) cannot run at once.
 
 Tested in PPSSPP with two instances (`--instance 1 --adhoc-server` and
-`--instance 2`): the joining one finds the host and a match is played.
+`--instance 2`), and between a PSP Go and a PS Vita running Adrenaline: the
+joining one finds the host and a match is played.
+
+The ad hoc radio carries far fewer packets than a router. Sending too many does
+not fail: they queue up and the round trip grows to seconds. So the shim sends
+everything for one place as one packet, and `net_controller.c` paces its
+heartbeats on the PSP.

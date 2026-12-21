@@ -31,12 +31,8 @@
 // How long to wait for a heartbeat's answer before sending another, in ticks.
 #define NET_HB_RESEND_TICKS 50
 #endif
-// details of the start handshake, for debugging (in the PSP's log for now, while ad hoc play is tested)
-#ifdef __PSP__
-#define NET_SYNC_LOG log_info
-#else
+// details of the start handshake, for debugging
 #define NET_SYNC_LOG log_debug
-#endif
 
 typedef struct {
     ENetHost *host;
