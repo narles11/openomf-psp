@@ -29,9 +29,10 @@ sd_writer *sd_writer_open(const path *filename);
 int sd_writer_errno(const sd_writer *writer);
 
 /**
- * Close file.
+ * Close the file and free the writer.
+ * @return 1 if everything written to the file was stored, 0 if any write failed (e.g. storage full).
  */
-void sd_writer_close(sd_writer *writer);
+int sd_writer_close(sd_writer *writer);
 
 /**
  * Returns the position of the file pointer

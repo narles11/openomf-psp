@@ -288,6 +288,10 @@ bool path_unlink(const path *p) {
 #endif
 }
 
+bool path_rename(const path *from, const path *to) {
+    return rename(from->buf, to->buf) == 0;
+}
+
 bool path_mkdir(const path *p) {
 #if defined(_WIN32) || defined(WIN32)
     return SHCreateDirectoryEx(NULL, p->buf, NULL) == ERROR_SUCCESS;

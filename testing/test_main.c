@@ -31,6 +31,9 @@ void sound_tracker_test_suite(CU_pSuite suite);
 int sound_tracker_suite_init(void);
 int sound_tracker_suite_free(void);
 void log_channel_test_suite(CU_pSuite suite);
+void sgmanager_test_suite(CU_pSuite suite);
+int sgmanager_suite_init(void);
+int sgmanager_suite_free(void);
 
 int main(int argc, char **argv) {
     CU_pSuite suite = NULL;
@@ -190,6 +193,12 @@ int main(int argc, char **argv) {
         goto end;
     }
     fixedpt_str_test_suite(fixedpt_str_suite);
+
+    CU_pSuite sgmanager_suite = CU_add_suite("Saved games", sgmanager_suite_init, sgmanager_suite_free);
+    if(sgmanager_suite == NULL) {
+        goto end;
+    }
+    sgmanager_test_suite(sgmanager_suite);
 
     // Run tests
     CU_basic_set_mode(CU_BRM_VERBOSE);

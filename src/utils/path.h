@@ -146,6 +146,15 @@ bool path_exists(const path *p);
 bool path_unlink(const path *p);
 
 /**
+ * Rename a file. Whether an existing file at the new name is replaced depends on the platform, so remove it first.
+ *
+ * @param from Current name
+ * @param to New name, in the same directory
+ * @return true if the operation succeeded, false if not.
+ */
+bool path_rename(const path *from, const path *to);
+
+/**
  * Create a directory.
  * @param p Directory path to create
  * @return True if operation succeeded, false if not.

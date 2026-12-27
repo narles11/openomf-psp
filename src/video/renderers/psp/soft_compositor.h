@@ -54,7 +54,9 @@ typedef struct soft_compositor {
     uint8_t brightness[VGA_PALETTE_SIZE]; ///< (r + g + b) / 3 for each palette entry
 
     // How shaders/rgba.frag decodes the remap channel, see soft_compositor_init().
-    uint8_t remap_decode[256];
+    // The decoded value split into the remap table to use and how many times to apply it.
+    uint8_t remap_row[256];
+    uint8_t remap_rounds[256];
 
     soft_opaque_rows opaque_cache[SOFT_OPAQUE_CACHE_SIZE];
     unsigned opaque_clock;
